@@ -1,0 +1,26 @@
+# Built programs (they go in GitHub Releases, not in the repository)
+*.exe
+*.pdb
+dist/
+bin/
+obj/
+
+# Promo material and its working files (kept locally, not part of the app)
+marketing/
+*.mp4
+better-ui-*.png
+youtube-watermark.png
+
+# Local data and logs from running Vitreous next to its source
+island-data/
+*.log
+style.txt
+launch.txt
+notes.txt
+
+# Editor and OS clutter
+.vs/
+.vscode/
+*.tmp
+Thumbs.db
+desktop.ini

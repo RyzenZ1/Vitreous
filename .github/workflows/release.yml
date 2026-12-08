@@ -1,0 +1,31 @@
+name: Release
+
+# Push a tag such as v1.0.0 and this builds the programs and puts them on a GitHub Release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2025
+    env:
+      CI: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the three programs
+        shell: cmd
+        run: Build.cmd
+
+      - name: Make the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" `
+            Vitreous.exe Vitreous-HighFPS.exe Vitreous-LowFPS.exe `
+            --title "Vitreous ${{ github.ref_name }}" `
+            --generate-notes
