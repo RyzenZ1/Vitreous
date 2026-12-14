@@ -2,6 +2,42 @@
 
 All notable changes to Vitreous. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- Claude Code and Codex can each connect through **Free Claude Code** or **FreeLLMAPI** (Customize > Code > Connect through).
+
+### Fixed
+- A conversation that could no longer be continued, or a changed project folder, left every later prompt failing.
+- Claude Code's real error message was replaced by a generic one.
+- Codex could treat the project as read-only on Windows when no Windows sandbox was chosen, and could ask for approvals nobody can give.
+- A program path pasted with quotes was ignored.
+- A shared style can no longer set program paths, permissions or connection settings.
+
+### Added (glass and colour)
+- Live liquid glass: the glass follows what moves behind the open island (Windows 10 2004 or later). While it is on, the island is left out of screenshots and recordings.
+- Flat colours for the notch and for the open island.
+- Colourful tab icons, and Claude Code and Codex icons read from the apps or editor extensions on your PC, or from a file you choose.
+
+### Fixed (glass)
+- The closed notch showed through the glass of the open island.
+- The glass kept the picture taken when the island opened.
+- Turning frosted glass off while the island was open left it see-through.
+
+## [2.0.0] - 2026-12-13
+
+### Added
+- **The Code tab.** Prompt **Claude Code** or **Codex** from the island and see what they are doing: a status (working, needs you, done, problem), a live list of the files they read, the commands they run and what they say, a project folder chip, a permission level (look only, can edit, full access) and stop. Follow-up prompts continue the same conversation.
+- **The notch shows it while an agent works:** a small icon and a timer, with a pop-up when it finishes, needs you or hits a problem (all of it optional).
+- **Sessions you run in a terminal show up too.** Customize > Code can connect Claude Code (hooks) and Codex (notify) so the island knows when a session finishes or needs you. A backup of the settings file is kept, and Disconnect removes the entry.
+- **Customize > Code** and a Code part in the island's settings.
+- **A ninth tab, so the island is a little wider.**
+
+### Changed
+- Claude Code and Codex are started with the prompt on standard input, never on a command line.
+
+[2.0.0]: https://github.com/{{GITHUB_USER}}/{{REPO}}/releases/tag/v2.0.0
+
 ## [1.0.0] - 2026-12-06
 
 The first release of Vitreous, a fork of [WinUltra](https://github.com/Gxmi2006/WinUltra).
@@ -25,4 +61,4 @@ The first release of Vitreous, a fork of [WinUltra](https://github.com/Gxmi2006/
 - Colour changes now show: the pill colours are bright enough to tell apart and the glow no longer washes over them.
 - The Customize window shows every section.
 
-[1.0.0]: https://github.com/RyzenZ1/Vitreous/releases/tag/v1.0.0
+[1.0.0]: https://github.com/{{GITHUB_USER}}/{{REPO}}/releases/tag/v1.0.0

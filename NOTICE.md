@@ -3,7 +3,7 @@
 ## Who made what
 
 - **WinUltra** (the original program: the island, the media, controls, stats, clipboard, shelf and timer tabs, the setup window, the build scripts and the icon) is copyright (c) 2026 **Gamindu Sasmitha**, released under the MIT License. Original project: https://github.com/Gxmi2006/WinUltra
-- **Vitreous** (the changes and additions in this repository: the liquid glass work, the notch and its eyes, the pill styles, the Tools tab, the settings inside the island, the Customize window, the timer alarm, the scrolling lyrics and the performance options) is copyright (c) 2026 Aryan Baid, released under the same MIT License.
+- **Vitreous** (the changes and additions in this repository: the liquid glass work, the notch and its eyes, the pill styles, the Tools tab, the settings inside the island, the Customize window, the timer alarm, the scrolling lyrics and the performance options) is copyright (c) 2026 {{YOUR_NAME}}, released under the same MIT License.
 
 The MIT License requires the copyright notice and permission notice of the original to stay in every copy or substantial portion of the software. The [LICENSE](LICENSE) file carries both. Please do not remove either name.
 
@@ -40,6 +40,7 @@ SOFTWARE.
 | What | How it is used | Terms |
 | --- | --- | --- |
 | [LRCLIB](https://lrclib.net) | Synced lyrics are looked up by song title, artist and length. | See the LRCLIB website. Lyrics belong to their owners. |
+| Claude Code (Anthropic) and Codex (OpenAI) | The Code tab starts the programs you have installed. Nothing of either is included in this repository. | Their own licenses and terms. The names belong to their owners, and this project is not affiliated with or endorsed by them. |
 | Windows text recogniser (`Windows.Media.Ocr`) | The text extractor, on your PC. | Part of Windows. |
 | Segoe UI and Segoe Fluent Icons | Text and icons, used from the copy that ships with Windows. | Microsoft fonts. They are not included in this repository. |
 | Windows sounds (`C:\Windows\Media`) | The timer alarm plays one of them. | Part of Windows. They are not included in this repository. |

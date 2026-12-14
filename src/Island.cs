@@ -153,25 +153,52 @@ static class Backdrop
     public static BitmapSource Raw;
 
     // radius: the corner radius of the pane and bevel: how wide its curved glass edge is, both in device pixels.
-    public static BitmapSource Capture(int x, int y, int w, int h, double radius, double bevel)
+    // A copy of part of the screen. Returns null when it looks the same as the one with the hash "last".
+    public static BitmapSource Grab(int x, int y, int w, int h, long last, out long hash)
     {
+        hash = 0;
         IntPtr screen = GetDC(IntPtr.Zero), mem = CreateCompatibleDC(screen), bmp = CreateCompatibleBitmap(screen, w, h);
         IntPtr old = SelectObject(mem, bmp);
         try
         {
-            BitBlt(mem, 0, 0, w, h, screen, x, y, 0x00CC0020);    // SRCCOPY
+            bool copied = BitBlt(mem, 0, 0, w, h, screen, x, y, 0x00CC0020);    // SRCCOPY
             SelectObject(mem, old);
+            if (!copied) return null;    // the lock screen and permission prompts cannot be copied
             var src = Imaging.CreateBitmapSourceFromHBitmap(bmp, IntPtr.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
             var conv = new FormatConvertedBitmap(src, PixelFormats.Bgra32, null, 0);
             int cw = conv.PixelWidth, ch = conv.PixelHeight;
             var buf = new byte[cw * 4 * ch];
             conv.CopyPixels(buf, cw * 4, 0);
+            long sum = 1469598103934665603L;
+            for (int i = 0; i < buf.Length; i += 4) sum = unchecked((sum ^ (buf[i] | buf[i + 1] << 8 | buf[i + 2] << 16)) * 1099511628211L);
+            hash = sum;
+            if (sum == last) return null;
             var raw = BitmapSource.Create(cw, ch, 96, 96, PixelFormats.Bgra32, null, buf, cw * 4);
             raw.Freeze();
-            Raw = raw;
+            return raw;
         }
-        finally { DeleteObject(bmp); DeleteDC(mem); ReleaseDC(IntPtr.Zero, screen); }
-        return Process(Raw, radius, bevel);
+        finally { SelectObject(mem, old); DeleteObject(bmp); DeleteDC(mem); ReleaseDC(IntPtr.Zero, screen); }
+    }
+
+    // Fills the top middle of the picture (where the resting notch sat) from what is on either side of it.
+    public static BitmapSource Erase(BitmapSource raw, int width, int height)
+    {
+        int w = raw.PixelWidth, h = raw.PixelHeight, stride = w * 4;
+        int left = Math.Max(1, (w - width) / 2), right = Math.Min(w - 2, left + width);
+        height = Math.Min(h, height);
+        if (right <= left || height <= 0) return raw;
+        var p = new byte[stride * h];
+        raw.CopyPixels(p, stride, 0);
+        for (int y = 0; y < height; y++)
+            for (int x = left; x <= right; x++)
+            {
+                double t = (x - left + 1.0) / (right - left + 2.0);
+                for (int c = 0; c < 3; c++)
+                    p[y * stride + x * 4 + c] = (byte)(p[y * stride + (left - 1) * 4 + c] * (1 - t) + p[y * stride + (right + 1) * 4 + c] * t);
+            }
+        var result = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, p, stride);
+        result.Freeze();
+        return result;
     }
 
     // Turns the picture of the screen into the glass, using the Customize settings.
@@ -1195,7 +1222,7 @@ static class Lyrics
         try
         {
             var req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
-            req.UserAgent = "Vitreous/1.0 (https://github.com/RyzenZ1/Vitreous)";
+            req.UserAgent = "Vitreous/2.0 (https://github.com/{{GITHUB_USER}}/{{REPO}})";
             req.Timeout = 8000;
             req.ReadWriteTimeout = 8000;
             using (var resp = (System.Net.HttpWebResponse)req.GetResponse())
@@ -1692,10 +1719,10 @@ partial class Island : Window
 {
     // Sizes are in WPF units (1.25 screen pixels each on this laptop).
     const double LineW = 124, LineH = 6, PillW = 176, PillH = 34, PopW = 340, PopH = 44, NoteW = 392, NoteH = 62;
-    const double ExpW = 520, ExpH = 262, WinW = 580, SmallWinH = 84, BigWinH = ExpH + 40, Bevel = 26;
+    const double ExpW = 560, ExpH = 262, WinW = 620, SmallWinH = 84, BigWinH = ExpH + 40, Bevel = 26;
     static double ExpR { get { return Custom.Corner; } }
     static double Gap { get { return Custom.Notch ? 0 : Custom.TopGap; } }
-    const int TabMedia = 0, TabControls = 1, TabStats = 2, TabClipboard = 3, TabShelf = 4, TabTimer = 5, TabCalendar = 6, TabTools = 7, TabCount = 8;
+    const int TabMedia = 0, TabControls = 1, TabStats = 2, TabClipboard = 3, TabShelf = 4, TabTimer = 5, TabCalendar = 6, TabTools = 7, TabCode = 8, TabCount = 9;
     // Build.cmd makes three files that differ only in this number: Vitreous.exe (120 fps, the standard
     // build), Vitreous-HighFPS.exe (144 fps, for 144 Hz+ screens) and Vitreous-LowFPS.exe (60 fps, for slower PCs).
 #if HIGHFPS
@@ -1995,6 +2022,8 @@ partial class Island : Window
         var sheenBottom = new Border { IsHitTestVisible = false, VerticalAlignment = VerticalAlignment.Bottom, Height = 46 };
         sheenBottom.Background = new LinearGradientBrush(Color.FromArgb(0, 255, 255, 255), Color.FromArgb(0x16, 255, 255, 255), 90);
 
+        sheenTop = sheen;
+        sheenLow = sheenBottom;
         var layers = new Grid();
         layers.Children.Add(baseLayer);
         layers.Children.Add(glass);
@@ -2184,19 +2213,6 @@ partial class Island : Window
         privacyDot.Margin = new Thickness(0, Gap + h / 2 - 5.5, 0, 0);
     }
 
-    // The solid base hides under the glass, unless frosted glass is switched off.
-    double BaseUnderGlass
-    {
-        get
-        {
-#if FRIENDS
-            return Vitreous.App.Options.FrostedGlass ? 0 : 1;
-#else
-            return 0;
-#endif
-        }
-    }
-
     // Liquid glass adapts to what is behind it: clearer over a dark wallpaper, a little denser over a bright one so the text stays easy to read.
     void AdaptTint(double luma)
     {
@@ -2232,9 +2248,10 @@ partial class Island : Window
     void ApplyBase(bool animate)
     {
         if (baseBrush == null) return;
-        Color c = Custom.Wpf(Custom.BaseRgb);
-        Color top = Mix(c, Colors.White, 0.12), bottom = Shade(c, 0.62, 255);
-        if (Custom.PillAlbum && playing && artwork != null)
+        int solid = mode == Mode.Collapsed ? Custom.NotchSolid : Custom.MenuSolid;
+        Color c = Custom.Wpf(solid >= 0 ? solid : Custom.BaseRgb);
+        Color top = solid >= 0 ? c : Mix(c, Colors.White, 0.12), bottom = solid >= 0 ? c : Shade(c, 0.62, 255);
+        if (solid < 0 && Custom.PillAlbum && playing && artwork != null)
         {
             top = Mix(top, tint, 0.20);
             bottom = Mix(bottom, Shade(tint, 0.32, 255), 0.55);
@@ -2310,7 +2327,7 @@ partial class Island : Window
                 AdaptTint(Backdrop.Luma);
             }
         });
-        Safe(delegate { if (mode == Mode.Expanded) FadeTo(aurora, GlowLevel(0.38), 250); });
+        Safe(delegate { RefreshSurface(); });
         Safe(delegate
         {
             if (mode == Mode.Collapsed)
@@ -2352,7 +2369,15 @@ partial class Island : Window
             double s = source.CompositionTarget.TransformToDevice.M11;
             captureScale = s;
             int x = (int)Math.Round((SystemParameters.PrimaryScreenWidth - ExpW) / 2 * s), y = (int)Math.Round((Top + Gap) * s);
-            glassBrush.ImageSource = Backdrop.Capture(x, y, (int)Math.Round(ExpW * s), (int)Math.Round(ExpH * s), ExpR * s, Bevel * s);
+            long hash;
+            BitmapSource raw = Backdrop.Grab(x, y, (int)Math.Round(ExpW * s), (int)Math.Round(ExpH * s), 0, out hash);
+            if (raw == null) { glassBrush.ImageSource = null; return; }
+            // without being left out of the copy, the resting notch would show through the glass
+            if (!excludedFromCapture && mode == Mode.Collapsed)
+                raw = Backdrop.Erase(raw, (int)Math.Ceiling(island.ActualWidth * s) + 8, (int)Math.Ceiling(island.ActualHeight * s) + 4);
+            Backdrop.Raw = raw;
+            liveHash = 0;
+            glassBrush.ImageSource = Backdrop.Process(raw, ExpR * s, Bevel * s);
             AdaptTint(Backdrop.Luma);
         }
         catch (Exception ex) { Store.Log("backdrop: " + ex.Message); }
@@ -2366,6 +2391,7 @@ partial class Island : Window
         int ex = Native.GetWindowLong(hwnd, -20);
         Native.SetWindowLong(hwnd, -20, ex | 0x08000000 | 0x80);    // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
         HwndSource.FromHwnd(hwnd).AddHook(WndProc);
+        ApplyCaptureExclusion();
         RegisterOpenHotkey();    // Ctrl+Alt+Space unless another shortcut was chosen
         // The island notices a game or video going full screen the moment it comes to the front, without checking all the time.
         foregroundProc = delegate(IntPtr eh, uint ee, IntPtr ew, int eo, int ec, uint et, uint em) { Dispatcher.BeginInvoke(new Action(Poll)); };
@@ -2407,6 +2433,7 @@ partial class Island : Window
         volume.DefaultDeviceChanged += () => Ui(delegate { volume.Init(); });
         volume.Init();
         pollTimer.Start();
+        HookAgents();
         ApplyCollapsed(false);
         try { privacy.Changed += () => Ui(delegate { privacyTimer.Stop(); privacyTimer.Start(); }); privacy.Start(); UpdatePrivacy(); }
         catch (Exception ex) { Store.Log("privacy: " + ex.Message); }
@@ -2452,7 +2479,11 @@ partial class Island : Window
         if (on) capsTimer.Start(); else capsTimer.Stop();
     }
 
-    public void SetFrostedGlass(bool on) { if (!on) glassBrush.ImageSource = null; }
+    public void SetFrostedGlass(bool on)
+    {
+        if (!on) glassBrush.ImageSource = null;
+        RefreshSurface();
+    }
 #else
     const string PickerHint = " pastes from here";
 #endif
@@ -2624,9 +2655,8 @@ partial class Island : Window
         StopBars();
         FadeTo(lineGlow, 0, 160);
         FadeTo(rimOverlay, 1, 300);
-        FadeTo(glass, 1, 320);
-        FadeTo(baseLayer, BaseUnderGlass, 320);
-        FadeTo(aurora, GlowLevel(0.38), 500);
+        ApplySurface(320);
+        FadeTo(aurora, AuroraLevel(0.38), 500);
         ShowLayer(expandedLayer, 110);
         AnimateTo(ExpW, ExpH, true, null);
         StartLive();
@@ -2635,7 +2665,7 @@ partial class Island : Window
     void MaybeCollapse()
     {
         if (mode != Mode.Expanded || draggingOut || dragInside) return;
-        if (pinnedOpen) return;
+        if (pinnedOpen || typingActive) return;
         if (CursorOverIsland()) return;
         Collapse();
     }
@@ -2646,6 +2676,7 @@ partial class Island : Window
         mode = Mode.Collapsed;
         pinnedOpen = false;
         pickerMode = false;
+        EndTyping();
         StopLive();
         HideLayer(expandedLayer);
         ApplyCollapsed(true);
@@ -2693,9 +2724,8 @@ partial class Island : Window
             HideLayer(collapsedLayer);
             FadeTo(lineGlow, 0, 140);
             FadeTo(rimOverlay, 1, 260);
-            FadeTo(glass, 1, 260);
-            FadeTo(baseLayer, BaseUnderGlass, 260);
-            FadeTo(aurora, GlowLevel(0.16), 400);
+            ApplySurface(260);
+            FadeTo(aurora, AuroraLevel(0.16), 400);
             ShowLayer(popupLayer, 90);
         }
         if (fresh) Resize(WinW, SmallWinH);
@@ -2723,13 +2753,12 @@ partial class Island : Window
         lineMode = line;
         hitStrip.Visibility = line ? Visibility.Visible : Visibility.Collapsed;
         double w = line ? LineW : PillWidth(), h = line ? LineH : PillH;
-        FadeTo(glass, 0, 300);    // the resting pill is solid black, like the iPhone's
-        FadeTo(baseLayer, 1, 200);
+        ApplySurface(250);    // the resting pill is never glass, like the iPhone's
         if (line)
         {
             HideLayer(collapsedLayer);
             StopBars();
-            FadeTo(lineGlow, 0.9, 260);
+            FadeTo(lineGlow, Custom.NotchSolid >= 0 ? 0 : 0.9, 260);
             FadeTo(rimOverlay, 0, 200);
             FadeTo(aurora, 0, 260);
         }
@@ -2737,9 +2766,9 @@ partial class Island : Window
         {
             FadeTo(lineGlow, 0, 160);
             FadeTo(rimOverlay, 1, 300);
-            FadeTo(aurora, GlowLevel(0.10), 400);
+            FadeTo(aurora, AuroraLevel(0.10), 400);
             ShowLayer(collapsedLayer, 140);
-            if (playing && !timerRunning && !stopwatch.IsRunning && !Memo.Recording && !hidden) StartBars();
+            if (playing && !timerRunning && !stopwatch.IsRunning && !Memo.Recording && !AgentBusyForPill() && !hidden) StartBars();
         }
         Action done = delegate
         {
@@ -2748,7 +2777,7 @@ partial class Island : Window
             trimTimer.Stop();
             trimTimer.Start();
         };
-        if (!animate) { island.Width = w; island.Height = h; lineGlow.Opacity = line ? 0.9 : 0; done(); return; }
+        if (!animate) { island.Width = w; island.Height = h; lineGlow.Opacity = line && Custom.NotchSolid < 0 ? 0.9 : 0; done(); return; }
         Resize(Math.Max(Width, w + 30), Math.Max(Height, h + Gap + 12));    // room for the spring's overshoot
         if (Math.Abs(island.ActualWidth - w) > 0.5 || Math.Abs(island.ActualHeight - h) > 0.5) AnimateTo(w, h, false, done);
         else done();
@@ -2853,7 +2882,7 @@ partial class Island : Window
         UpdateCollapsed();
     }
 
-    bool HasRealStatus() { return timerRunning || stopwatch.IsRunning || Memo.Recording || playing || (onAc && batteryPercent >= 0 && batteryPercent < 100 && charging); }
+    bool HasRealStatus() { return timerRunning || stopwatch.IsRunning || Memo.Recording || AgentBusyForPill() || playing || (onAc && batteryPercent >= 0 && batteryPercent < 100 && charging); }
 
     // With the clock turned on there is always something to show, so the island is a small pill with the time rather than a thin line.
     bool HasStatus() { return HasRealStatus() || Custom.IdleLook != 2; }
@@ -2893,6 +2922,18 @@ partial class Island : Window
             pillIcon.Text = "\uE720"; pillIcon.Foreground = UI.Red; pillIcon.Visibility = Visibility.Visible;
             pillText.Text = Format(Memo.Elapsed); pillText.Foreground = UI.Red; pillText.Visibility = Visibility.Visible;
         }
+        else if (AgentBusyForPill())
+        {
+            var working = AgentHub.Busiest();
+            var picture = AgentIcons.Picture(working.Kind);
+            if (picture != null) { pillArt.Background = new ImageBrush(picture) { Stretch = Stretch.Uniform }; pillArt.Visibility = Visibility.Visible; }
+            else
+            {
+                pillIcon.Text = "\uE943"; pillIcon.Visibility = Visibility.Visible;
+                pillIcon.Foreground = new SolidColorBrush(Custom.Wpf(working.Kind == AgentKind.Claude ? 0xFF9F5A : 0x3DD6C6));
+            }
+            pillText.Text = Format(working.Elapsed); pillText.Foreground = UI.Fg; pillText.Visibility = Visibility.Visible;
+        }
         else if (playing)
         {
             if (artwork != null) { pillArt.Background = new ImageBrush(artwork) { Stretch = Stretch.UniformToFill }; pillArt.Visibility = Visibility.Visible; }
@@ -2917,10 +2958,10 @@ partial class Island : Window
         pillGrid.Margin = idle ? new Thickness(14, 0, 14, 0) : new Thickness(7, 0, 14, 0);
         if (idle) UpdateIdleText();
         pillBadge.Visibility = pillIcon.Visibility;
-        if (!playing || timerRunning || stopwatch.IsRunning || Memo.Recording) StopBars();
+        if (!playing || timerRunning || stopwatch.IsRunning || Memo.Recording || AgentBusyForPill()) StopBars();
         ApplyBase(true);
         // Not while the window is still being built: the pill is sized once it is loaded.
-        if (IsLoaded && mode == Mode.Collapsed && (wasLine != !HasStatus() || wasClock != clockMode || (playing && !barsRunning && !timerRunning && !stopwatch.IsRunning && !Memo.Recording))) ApplyCollapsed(true);
+        if (IsLoaded && mode == Mode.Collapsed && (wasLine != !HasStatus() || wasClock != clockMode || (playing && !barsRunning && !timerRunning && !stopwatch.IsRunning && !Memo.Recording && !AgentBusyForPill()))) ApplyCollapsed(true);
     }
 
     void StartBars()
@@ -3333,13 +3374,13 @@ partial class Island : Window
         // Tab bar: icons, with the name shown only on the open tab.
         var bar = UI.Columns(UI.Star, UI.Auto);
         var tabs = new StackPanel { Orientation = Orientation.Horizontal };
-        string[] names = { "Media", "Controls", "Stats", "Clipboard", "Shelf", "Timer", "Calendar", "Tools" };
-        string[] glyphs = { "", "", "", "", "", ClockGlyph, "\uE787", "\uE71D" };
+        string[] names = { "Media", "Controls", "Stats", "Clipboard", "Shelf", "Timer", "Calendar", "Tools", "Code" };
+        string[] glyphs = { "", "\uE9E9", "", "", "", ClockGlyph, "\uE787", "\uE71D", "\uE943" };
         for (int i = 0; i < TabCount; i++)
         {
             int index = i;
             var content = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(11, 0, 11, 0), VerticalAlignment = VerticalAlignment.Center };
-            content.Children.Add(UI.Icon(glyphs[i], 13, UI.Fg));
+            content.Children.Add(UI.Icon(glyphs[i], 14, TabColour(i)));
             tabLabels[i] = UI.Text(names[i], 12.5, UI.Fg, FontWeights.SemiBold);
             tabLabels[i].Margin = new Thickness(7, 0, 0, 0);
             content.Children.Add(tabLabels[i]);
@@ -3381,7 +3422,7 @@ partial class Island : Window
         coffeeBtn.ToolTip = "Keep this PC awake";
         coffeeBtn.Margin = new Thickness(0, 0, 6, 0);
         // The gear opens the settings right inside the island.
-        gearBtn = UI.Capsule(UI.Icon("\uE713", 14, UI.Fg), 28, 28, ToggleSettingsView);
+        gearBtn = UI.Capsule(UI.Icon("\uE713", 14, new SolidColorBrush(Custom.Wpf(0x9DB8FF))), 28, 28, ToggleSettingsView);
         gearBtn.ToolTip = "Settings";
         gearBtn.Margin = new Thickness(0, 0, 6, 0);
         barRight.Children.Add(gearBtn);
@@ -3399,6 +3440,7 @@ partial class Island : Window
         pages[TabTimer] = BuildTimer();
         pages[TabCalendar] = BuildCalendar();
         pages[TabTools] = BuildTools();
+        pages[TabCode] = BuildCode();
         foreach (var p in pages)
         {
             p.RenderTransform = new TranslateTransform();
@@ -3409,6 +3451,15 @@ partial class Island : Window
         expandedLayer.Children.Add(panel);
         SelectTab(playing ? TabMedia : TabControls);
         UpdateMediaUi();
+    }
+
+    // Each tab has its own colour.
+    static Brush TabColour(int index)
+    {
+        int[] colours = { 0xFF5C93, 0x4DA8FF, 0x4BE07A, 0xFFB340, 0xFFD93D, 0xFF7A59, 0xFF5A5A, 0xB58BFF, 0x35E0D0 };
+        var brush = new SolidColorBrush(Custom.Wpf(colours[index]));
+        brush.Freeze();
+        return brush;
     }
 
     int pillGen;
@@ -3483,6 +3534,7 @@ partial class Island : Window
         if (index == TabTimer) RenderTimer();
         if (index == TabCalendar) RenderCalendar();
         if (index == TabTools) ShowToolsView(0);
+        if (index == TabCode) CodeShown();
         if (index == TabMedia) UpdateProgress();
         UpdateSensors();
         UpdateTickRate();
@@ -5094,7 +5146,7 @@ partial class Island : Window
             else lyricTimer.Stop();
         }
         bool songVisible = mode == Mode.Expanded && tab == TabMedia && playing;
-        bool needed = timerRunning || stopwatch.IsRunning || songVisible || Memo.Recording;
+        bool needed = timerRunning || stopwatch.IsRunning || songVisible || Memo.Recording || AgentBusyForPill();
         if (!needed) { tickTimer.Stop(); return; }
         int ms = mode == Mode.Expanded && tab == TabTimer && stopwatch.IsRunning ? 100 : 1000;
         if (tickTimer.Interval.TotalMilliseconds != ms) tickTimer.Interval = TimeSpan.FromMilliseconds(ms);
@@ -5117,6 +5169,7 @@ partial class Island : Window
             if (timerRunning) pillText.Text = Format(TimerLeft());
             else if (stopwatch.IsRunning) pillText.Text = Format(stopwatch.Elapsed);
             else if (Memo.Recording) pillText.Text = Format(Memo.Elapsed);
+            else if (AgentBusyForPill()) pillText.Text = Format(AgentHub.Busiest().Elapsed);
         }
         UpdateTickRate();
     }

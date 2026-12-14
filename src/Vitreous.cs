@@ -26,11 +26,11 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Vitreous")]
 [assembly: AssemblyProduct("Vitreous")]
 [assembly: AssemblyDescription("A glass notch for the top of your Windows 11 screen")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 #if FRIENDS
 [assembly: AssemblyCompany("Vitreous")]
-[assembly: AssemblyCopyright("Copyright (c) 2026 Gamindu Sasmitha (WinUltra); Copyright (c) 2026 Aryan Baid (Vitreous). MIT License.")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 Gamindu Sasmitha (WinUltra); Copyright (c) 2026 {{YOUR_NAME}} (Vitreous). MIT License.")]
 #endif
 
 namespace Vitreous
@@ -150,6 +150,15 @@ namespace Vitreous
         [STAThread]
         static void Main(string[] args)
         {
+            // Claude Code's hooks and Codex's notify call us like this. Write one small file and go, with no window.
+            if (args.Length >= 2 && args[0] == "--agent-event")
+            {
+                string[] rest = new string[args.Length - 2];
+                Array.Copy(args, 2, rest, 0, rest.Length);
+                AgentEvents.WriteFromHook(args[1], rest, Console.In);
+                return;
+            }
+
             SetProcessDPIAware();
 
             if (args.Length >= 2 && args[0] == "--selftest") { SelfTest.Run(args[1]); return; }

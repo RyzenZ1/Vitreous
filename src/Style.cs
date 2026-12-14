@@ -33,6 +33,21 @@ static class Custom
     public static int EdgeRgb = 0xFFFFFF;   // the light along the edge of the pill and the glass
     public static int GlowRgb = -1;         // the colour of the glow inside the island: -1 follows the album cover or the accent
     public static int PillStyle = 0;        // which of the ready-made pill colours
+    public static int NotchSolid = -1;      // a flat colour for the closed notch, or -1 for the pill style
+    public static int MenuSolid = -1;       // a flat colour for the open island, or -1 for liquid glass
+    public static bool LiveGlass = true;    // redraw the glass as things move behind it
+
+    public static readonly string[] SolidNames = { "Black", "Charcoal", "Graphite", "Navy", "Teal", "Forest", "Plum", "Wine" };
+    public static readonly int[] SolidColours = { 0x000000, 0x161619, 0x2A2D34, 0x0B1A3A, 0x062A2E, 0x0C2A1E, 0x26103C, 0x34101B };
+
+    // The text is light, so a colour picked by hand is darkened until it can be read on.
+    public static int Readable(int rgb)
+    {
+        double r = (rgb >> 16) & 255, g = (rgb >> 8) & 255, b = rgb & 255, luma = 0.299 * r + 0.587 * g + 0.114 * b;
+        if (luma <= 110) return rgb;
+        double k = 110 / luma;
+        return ((int)(r * k) << 16) | ((int)(g * k) << 8) | (int)(b * k);
+    }
     public static bool PillAlbum = true;    // the pill takes a touch of the album colour while music plays
     public static bool PillGlint = true;    // a glint of light sweeps across the pill when the mouse touches it
     public static int IdleLook = 0;         // what the closed notch shows when nothing else is going on: 0 RAM and CPU, 1 the time, 2 only a thin line, 3 only the eyes
@@ -68,6 +83,16 @@ static class Custom
     public static int PopupPercent = 100;   // how long volume, brightness and other pop-ups stay
     public static bool NoteBody = true, NoteSound;
     public static string NoteBlock = "";    // apps whose notifications are not shown, separated by commas
+
+    // ---- Claude Code and Codex
+    public static int AgentDefault = 0;     // which one the Code tab opens on: 0 Claude Code, 1 Codex
+    public static int AgentPermission = 1;  // 0 read only, 1 may edit files, 2 may do anything
+    public static string AgentFolder = "";  // the project folder last used
+    public static string ClaudePath = "", CodexPath = "";    // where the programs are, if they are not found by themselves
+    public static int ClaudeVia = 0, CodexVia = 0;           // 0 own account, 1 Free Claude Code, 2 FreeLLMAPI
+    public static string FreeLlmUrl = "http://localhost:3001", FreeLlmModel = "";
+    public static string FreeLlmKey = "";                    // encrypted for this Windows user (see Secrets)
+    public static bool AgentNotify = true, AgentSound, AgentPill = true;
 
     // ---- the timer's alarm
     public static int RingSeconds = 15;
@@ -180,6 +205,9 @@ static class Custom
             case "text": TextRgb = Hex(v, TextRgb); break;
             case "base": BaseRgb = Hex(v, BaseRgb); break;
             case "edge": EdgeRgb = Hex(v, EdgeRgb); break;
+            case "notchsolid": NotchSolid = v == "off" ? -1 : Hex(v, NotchSolid); break;
+            case "menusolid": MenuSolid = v == "off" ? -1 : Hex(v, MenuSolid); break;
+            case "liveglass": LiveGlass = B(v, LiveGlass); break;
             case "pillstyle": PillStyle = I(v, PillStyle, 0, 20); break;
             case "pillalbum": PillAlbum = B(v, PillAlbum); break;
             case "pillglint": PillGlint = B(v, PillGlint); break;
@@ -212,7 +240,20 @@ static class Custom
             case "openonclick": OpenOnClick = B(v, OpenOnClick); break;
             case "hoverdelay": HoverDelay = I(v, HoverDelay, 0, 1500); break;
             case "leavedelay": LeaveDelay = I(v, LeaveDelay, 50, 8000); break;
-            case "starttab": StartTab = I(v, StartTab, -1, 7); break;
+            case "starttab": StartTab = I(v, StartTab, -1, 8); break;
+            case "agentdefault": AgentDefault = I(v, AgentDefault, 0, 1); break;
+            case "agentpermission": AgentPermission = I(v, AgentPermission, 0, 2); break;
+            case "agentfolder": AgentFolder = v; break;
+            case "claudepath": ClaudePath = v; break;
+            case "codexpath": CodexPath = v; break;
+            case "claudevia": ClaudeVia = I(v, ClaudeVia, 0, 2); break;
+            case "codexvia": CodexVia = I(v, CodexVia, 0, 2); break;
+            case "freellmurl": FreeLlmUrl = v; break;
+            case "freellmmodel": FreeLlmModel = v; break;
+            case "freellmkey": FreeLlmKey = v; break;
+            case "agentnotify": AgentNotify = B(v, AgentNotify); break;
+            case "agentsound": AgentSound = B(v, AgentSound); break;
+            case "agentpill": AgentPill = B(v, AgentPill); break;
             case "hotmods": HotMods = I(v, HotMods, 0, 15); break;
             case "hotkey": HotKey = I(v, HotKey, 1, 255); break;
             case "notetenths": NoteTenths = I(v, NoteTenths, 10, 200); break;
@@ -244,6 +285,9 @@ static class Custom
         l.Add("base=" + HexText(BaseRgb));
         l.Add("edge=" + HexText(EdgeRgb));
         l.Add("pillstyle=" + PillStyle);
+        l.Add("notchsolid=" + (NotchSolid < 0 ? "off" : HexText(NotchSolid)));
+        l.Add("menusolid=" + (MenuSolid < 0 ? "off" : HexText(MenuSolid)));
+        l.Add("liveglass=" + (LiveGlass ? 1 : 0));
         l.Add("pillalbum=" + (PillAlbum ? 1 : 0));
         l.Add("pillglint=" + (PillGlint ? 1 : 0));
         l.Add("idlelook=" + IdleLook);
@@ -280,6 +324,19 @@ static class Custom
         l.Add("notebody=" + (NoteBody ? 1 : 0));
         l.Add("notesound=" + (NoteSound ? 1 : 0));
         l.Add("noteblock=" + NoteBlock);
+        l.Add("agentdefault=" + AgentDefault);
+        l.Add("agentpermission=" + AgentPermission);
+        l.Add("agentfolder=" + AgentFolder);
+        l.Add("claudepath=" + ClaudePath);
+        l.Add("codexpath=" + CodexPath);
+        l.Add("claudevia=" + ClaudeVia);
+        l.Add("codexvia=" + CodexVia);
+        l.Add("freellmurl=" + FreeLlmUrl);
+        l.Add("freellmmodel=" + FreeLlmModel);
+        l.Add("freellmkey=" + FreeLlmKey);
+        l.Add("agentnotify=" + (AgentNotify ? 1 : 0));
+        l.Add("agentsound=" + (AgentSound ? 1 : 0));
+        l.Add("agentpill=" + (AgentPill ? 1 : 0));
         return l;
     }
 
@@ -298,8 +355,24 @@ static class Custom
     {
         var sb = new StringBuilder();
         sb.AppendLine("# Vitreous style");
-        foreach (string line in Lines()) sb.AppendLine(line);
+        foreach (string line in Lines())
+        {
+            if (IsPrivate(line.Substring(0, line.IndexOf('=')))) continue;
+            sb.AppendLine(line);
+        }
         return sb.ToString();
+    }
+
+    // What the agents run, where, with what rights and through which server is about this PC only. It is not
+    // shared, and a style from someone else must not be able to set it.
+    static bool IsPrivate(string key)
+    {
+        switch (key)
+        {
+            case "agentfolder": case "agentpermission": case "claudepath": case "codexpath": case "claudevia": case "codexvia":
+            case "freellmurl": case "freellmmodel": case "freellmkey": return true;
+            default: return false;
+        }
     }
 
     // Reads a style someone shared. Returns how many settings it found.
@@ -312,7 +385,9 @@ static class Custom
             string line = raw.Trim();
             int eq = line.IndexOf('=');
             if (eq <= 0 || line.StartsWith("#")) continue;
-            Set(line.Substring(0, eq).Trim().ToLowerInvariant(), line.Substring(eq + 1).Trim());
+            string name = line.Substring(0, eq).Trim().ToLowerInvariant();
+            if (IsPrivate(name)) continue;
+            Set(name, line.Substring(eq + 1).Trim());
             n++;
         }
         return n;
@@ -338,6 +413,7 @@ static class Custom
     {
         if (i < 0 || i >= PillNames.Length) return;
         PillStyle = i;
+        NotchSolid = -1;
         BaseRgb = PillBase[i];
         EdgeRgb = PillEdge[i];
     }
@@ -348,7 +424,7 @@ static class Custom
     public static void ApplyPreset(int i)
     {
         Density = 50; Blur = 50; Boost = 50; Lift = 50; Lens = 50; Shine = 50; Glow = 50; Corner = 34;
-        Adaptive = true; AlbumGlow = true; TintRgb = 0x0E0E15;
+        Adaptive = true; AlbumGlow = true; TintRgb = 0x0E0E15; MenuSolid = -1;
         switch (i)
         {
             case 1: Density = 12; Blur = 30; Boost = 65; Lens = 85; Shine = 75; Corner = 38; break;
@@ -368,6 +444,7 @@ static class Custom
         Lyrics = true; LyricsFirst = true; WordFill = true; LyricSize = 17;
         OpenOnHover = true; OpenOnClick = true; HoverDelay = 120; LeaveDelay = 380; StartTab = -1; HotMods = 3; HotKey = 0x20;
         NoteTenths = 42; PopupPercent = 100; NoteBody = true; NoteSound = false; NoteBlock = "";
+        AgentDefault = 0; AgentPermission = 1; AgentFolder = ""; ClaudePath = ""; CodexPath = ""; ClaudeVia = 0; CodexVia = 0; LiveGlass = true; FreeLlmUrl = "http://localhost:3001"; FreeLlmModel = ""; FreeLlmKey = ""; AgentNotify = true; AgentSound = false; AgentPill = true;
     }
 }
 
@@ -842,6 +919,7 @@ namespace Vitreous
             BuildNotifications();
             BuildTimerPage();
             BuildToolsPage();
+            BuildAgents();
             BuildLyrics();
             BuildMotion();
             BuildPerformance();
@@ -914,6 +992,8 @@ namespace Vitreous
         void BuildGlass()
         {
             var f = Page("Glass", "Liquid Glass", "How clear, bright and round the island's glass is. Press \"Open the island\" on the left to watch it change while you move the sliders.");
+            Section(f, "Solid menu colour");
+            SolidRow(f, "Off (glass)", delegate { return Custom.MenuSolid; }, delegate(int v) { Custom.MenuSolid = v; });
             Section(f, "Looks");
             var chips = new FlowLayoutPanel { Width = RowW, AutoSize = true, WrapContents = true, BackColor = Bg, Margin = new Padding(0, 4, 0, 0) };
             for (int i = 0; i < Custom.PresetNames.Length; i++)
@@ -930,6 +1010,7 @@ namespace Vitreous
             SliderRow(f, "Edge shine", "How bright the light along the edge is.", 0, 100, delegate { return Custom.Shine; }, delegate(int v) { Custom.Shine = v; }, null);
             SliderRow(f, "Colour boost", "How much the colours behind the glass are boosted.", 0, 100, delegate { return Custom.Boost; }, delegate(int v) { Custom.Boost = v; }, null);
             SliderRow(f, "Brightness", "How much lighter the glass is than what is behind it.", 0, 100, delegate { return Custom.Lift; }, delegate(int v) { Custom.Lift = v; }, null);
+            ToggleRow(f, "Live liquid glass", "The glass follows what moves behind it. While this is on, the island does not appear in screenshots or screen recordings. Needs Windows 10 version 2004 or later.", delegate { return Custom.LiveGlass; }, delegate(bool v) { Custom.LiveGlass = v; });
             Section(f, "Glow and shape");
             SliderRow(f, "Coloured glow", "The soft coloured light inside the island.", 0, 100, delegate { return Custom.Glow; }, delegate(int v) { Custom.Glow = v; }, null);
             ToggleRow(f, "Glow takes the colour of the album cover", "Turn off to use your accent colour all the time.", delegate { return Custom.AlbumGlow; }, delegate(bool v) { Custom.AlbumGlow = v; });
@@ -937,10 +1018,41 @@ namespace Vitreous
             ToggleRow(f, "Frosted glass", "Blurs the bit of screen behind the island. Turn off for a plain dark island.", delegate { return Vitreous.App.Options.FrostedGlass; }, delegate(bool v) { if (v != Vitreous.App.Options.FrostedGlass) Vitreous.App.SetFrostedGlass(v); });
         }
 
+        // One row of flat colours: "none" turns it off, "Other..." opens the Windows colour picker.
+        void SolidRow(FlowLayoutPanel f, string none, Func<int> get, Action<int> set)
+        {
+            var chips = new FlowLayoutPanel { Width = RowW, AutoSize = true, WrapContents = true, BackColor = Bg, Margin = new Padding(0, 4, 0, 0) };
+            var dots = new List<Dot>();
+            chips.Controls.Add(Btn(none, 0, delegate { set(-1); Reload(); Touched(); }, false));
+            for (int i = 0; i < Custom.SolidNames.Length; i++)
+            {
+                int which = i;
+                var d = new Dot(true) { Caption = Custom.SolidNames[i], Fill = Rgb(Custom.SolidColours[i]), Margin = new Padding(0, 0, 6, 6) };
+                d.Click += delegate { set(Custom.SolidColours[which]); Reload(); Touched(); };
+                dots.Add(d);
+                chips.Controls.Add(d);
+            }
+            chips.Controls.Add(Btn("Other...", 0, delegate
+            {
+                using (var dialog = new ColorDialog { FullOpen = true })
+                {
+                    if (get() >= 0) dialog.Color = Rgb(get());
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    set(Custom.Readable((dialog.Color.R << 16) | (dialog.Color.G << 8) | dialog.Color.B));
+                    Reload();
+                    Touched();
+                }
+            }, false));
+            f.Controls.Add(chips);
+            refreshers.Add(delegate { for (int i = 0; i < dots.Count; i++) { dots[i].Selected = get() == Custom.SolidColours[i]; dots[i].Invalidate(); } });
+        }
+
         void BuildPill()
         {
             var f = Page("Pill", "The pill", "How the closed island looks. It is the part you see all day, so make it yours.");
-            Section(f, "Colour");
+            Section(f, "Solid pill colour");
+            SolidRow(f, "Off", delegate { return Custom.NotchSolid; }, delegate(int v) { Custom.NotchSolid = v; });
+            Section(f, "Or a shaded pill style");
             var chips = new FlowLayoutPanel { Width = RowW, AutoSize = true, WrapContents = true, BackColor = Bg, Margin = new Padding(0, 4, 0, 0) };
             var dots = new List<Dot>();
             for (int i = 0; i < Custom.PillNames.Length; i++)
@@ -954,7 +1066,7 @@ namespace Vitreous
             f.Controls.Add(chips);
             refreshers.Add(delegate
             {
-                for (int i = 0; i < dots.Count; i++) { dots[i].Selected = Custom.BaseRgb == Custom.PillBase[i] && Custom.EdgeRgb == Custom.PillEdge[i]; dots[i].Invalidate(); }
+                for (int i = 0; i < dots.Count; i++) { dots[i].Selected = Custom.NotchSolid < 0 && Custom.BaseRgb == Custom.PillBase[i] && Custom.EdgeRgb == Custom.PillEdge[i]; dots[i].Invalidate(); }
             });
             Hint(f, "Want a colour that is not here? Open the Colours page and use the wheel for \"Resting pill\" and \"Pill edge\". Any colour works.");
             Section(f, "Life");
@@ -974,6 +1086,138 @@ namespace Vitreous
             var clock = Combo(f, new object[] { "As Windows shows the time", "12 hour", "24 hour" }, 260);
             clock.SelectedIndexChanged += delegate { if (loading) return; Custom.Clock24 = clock.SelectedIndex; Touched(); };
             refreshers.Add(delegate { clock.SelectedIndex = Math.Max(0, Math.Min(2, Custom.Clock24)); });
+        }
+
+        void BuildAgents()
+        {
+            var f = Page("Code", "Claude Code and Codex", "Prompt them from the Code tab in the island, and see when they finish. Vitreous starts their own command-line programs, directly or connected to a free provider.");
+            Section(f, "The programs");
+            AgentProgram(f, AgentKind.Claude, "Claude Code");
+            AgentProgram(f, AgentKind.Codex, "Codex");
+
+            Section(f, "Connect through");
+            AgentConnection(f, AgentKind.Claude, "Claude Code");
+            AgentConnection(f, AgentKind.Codex, "Codex");
+            Hint(f, "Free Claude Code (FCC): install it and add a provider in its admin page. Vitreous then starts fcc-claude or fcc-codex. FreeLLMAPI: start its server or desktop app and fill in the fields below. Your own settings files are not changed.");
+            FreeLlmBox(f, "FreeLLMAPI address (server: http://localhost:3001, desktop app: http://127.0.0.1:31415)", false, delegate { return Custom.FreeLlmUrl; }, delegate(string v) { Custom.FreeLlmUrl = v; });
+            FreeLlmBox(f, "FreeLLMAPI key (stored encrypted)", true, delegate { return Secrets.Unprotect(Custom.FreeLlmKey); }, delegate(string v) { Custom.FreeLlmKey = Secrets.Protect(v); });
+            FreeLlmBox(f, "Model (leave empty for automatic)", false, delegate { return Custom.FreeLlmModel; }, delegate(string v) { Custom.FreeLlmModel = v; });
+
+            Section(f, "What they may do");
+            var perm = Combo(f, new object[] { "Look only: they can read the project but change nothing", "Can edit: they may change files in the project folder", "Full access: they may run any command (only for projects you trust)" }, 480);
+            perm.SelectedIndexChanged += delegate { if (loading) return; Custom.AgentPermission = perm.SelectedIndex; Touched(); };
+            refreshers.Add(delegate { perm.SelectedIndex = Math.Max(0, Math.Min(2, Custom.AgentPermission)); });
+            Hint(f, "This is the setting behind the chip in the Code tab. Prompts run without anyone to approve each step, so what is not allowed here is simply refused. Full access means a wrong prompt can do real damage.");
+
+            Section(f, "The Code tab opens on");
+            var which = Combo(f, new object[] { "Claude Code", "Codex" }, 220);
+            which.SelectedIndexChanged += delegate { if (loading) return; Custom.AgentDefault = which.SelectedIndex; Touched(); };
+            refreshers.Add(delegate { which.SelectedIndex = Math.Max(0, Math.Min(1, Custom.AgentDefault)); });
+
+            Section(f, "Let me know");
+            ToggleRow(f, "Pop up when one finishes, needs me or hits a problem", "Not shown while you are looking at the Code tab, or while a full-screen app is in front.", delegate { return Custom.AgentNotify; }, delegate(bool v) { Custom.AgentNotify = v; });
+            ToggleRow(f, "Play a sound too", null, delegate { return Custom.AgentSound; }, delegate(bool v) { Custom.AgentSound = v; });
+            ToggleRow(f, "Show it in the notch while one is working", "The notch shows a small icon and how long it has been working.", delegate { return Custom.AgentPill; }, delegate(bool v) { Custom.AgentPill = v; });
+
+            Section(f, "Sessions you run in a terminal");
+            Hint(f, "Connect them and the island shows when a session you started yourself finishes or needs you. This adds a small entry to the program's own settings file (a backup is kept next to it) and does nothing else. Connect again if you move the Vitreous program file.");
+            AgentConnect(f, AgentKind.Claude, "Claude Code");
+            AgentConnect(f, AgentKind.Codex, "Codex");
+
+            Section(f, "Good to know");
+            Hint(f, "Prompts go to Claude Code or Codex, which send them to Anthropic or OpenAI, or to the free providers you set up in FCC or FreeLLMAPI. Free providers may log or train on what they receive, so keep private code and secrets away from them. Both programs run with the folder you choose as their working folder, and read that folder's own settings, so only pick folders you trust.");
+        }
+
+        void AgentProgram(FlowLayoutPanel f, AgentKind kind, string name)
+        {
+            f.Controls.Add(new Label { Text = name, ForeColor = Ink, Font = new Font("Segoe UI Semibold", 10f), AutoSize = true, Margin = new Padding(0, 12, 0, 0), BackColor = Bg });
+            var status = new Label { Text = "Looking...", ForeColor = Dim, AutoSize = true, MaximumSize = new Size(RowW, 0), BackColor = Bg, Margin = new Padding(0, 2, 0, 0) };
+            f.Controls.Add(status);
+            var path = new TextBox { Width = RowW, BackColor = Card, ForeColor = Ink, BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(0, 6, 0, 0) };
+            path.TextChanged += delegate
+            {
+                if (loading) return;
+                if (kind == AgentKind.Claude) Custom.ClaudePath = path.Text.Trim(); else Custom.CodexPath = path.Text.Trim();
+                Touched();
+            };
+            f.Controls.Add(path);
+            Hint(f, "Where the program is. Leave this empty to find it by itself.");
+            Action check = delegate
+            {
+                status.Text = "Looking...";
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                {
+                    string result = AgentTools.Check(kind);
+                    string where = AgentTools.FindLauncher(kind) ?? "";
+                    try { BeginInvoke(new Action(delegate { status.Text = result + (where.Length > 0 ? "   (" + where + ")" : ""); })); }
+                    catch (Exception) { }
+                });
+            };
+            f.Controls.Add(Btn("Check it", 0, check, false));
+            var buttons = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Bg, Margin = new Padding(0, 0, 0, 0) };
+            buttons.Controls.Add(Btn("Choose icon...", 0, delegate
+            {
+                using (var dialog = new OpenFileDialog { Filter = "Pictures (*.png;*.ico)|*.png;*.ico", Title = "Icon for " + name })
+                {
+                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                    string error = AgentIcons.Choose(kind, dialog.FileName);
+                    if (error != null) MessageBox.Show(this, error, name);
+                }
+            }, false));
+            buttons.Controls.Add(Btn("Automatic icon", 0, delegate { AgentIcons.Forget(kind); }, false));
+            f.Controls.Add(buttons);
+            refreshers.Add(delegate { path.Text = kind == AgentKind.Claude ? Custom.ClaudePath : Custom.CodexPath; });
+            Load += delegate { check(); };    // once the window exists, so the answer can be shown in it
+        }
+
+        void AgentConnection(FlowLayoutPanel f, AgentKind kind, string name)
+        {
+            f.Controls.Add(new Label { Text = name, ForeColor = Ink, AutoSize = true, Margin = new Padding(0, 8, 0, 0), BackColor = Bg });
+            var box = Combo(f, new object[] { kind == AgentKind.Claude ? "Its own account (Anthropic)" : "Its own account (OpenAI)", "Free Claude Code (FCC)", "FreeLLMAPI" }, 320);
+            box.SelectedIndexChanged += delegate
+            {
+                if (loading) return;
+                if (kind == AgentKind.Claude) Custom.ClaudeVia = box.SelectedIndex; else Custom.CodexVia = box.SelectedIndex;
+                Touched();
+            };
+            refreshers.Add(delegate { box.SelectedIndex = Math.Max(0, Math.Min(2, AgentVia.Of(kind))); });
+        }
+
+        void FreeLlmBox(FlowLayoutPanel f, string title, bool secret, Func<string> get, Action<string> set)
+        {
+            Hint(f, title);
+            var box = new TextBox { Width = RowW, BackColor = Card, ForeColor = Ink, BorderStyle = BorderStyle.FixedSingle, UseSystemPasswordChar = secret };
+            box.TextChanged += delegate { if (loading) return; set(box.Text.Trim()); Touched(); };
+            f.Controls.Add(box);
+            refreshers.Add(delegate { box.Text = get(); });
+        }
+
+        void AgentConnect(FlowLayoutPanel f, AgentKind kind, string name)
+        {
+            var status = new Label { ForeColor = Dim, AutoSize = true, MaximumSize = new Size(RowW, 0), BackColor = Bg, Margin = new Padding(0, 10, 0, 0) };
+            Action refresh = delegate
+            {
+                bool on = kind == AgentKind.Claude ? AgentSetup.ClaudeConnected() : AgentSetup.CodexConnected();
+                status.Text = name + " in a terminal: " + (on ? "connected" : "not connected");
+                status.ForeColor = on ? brand : Dim;
+            };
+            refresh();
+            f.Controls.Add(status);
+            var row = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, BackColor = Bg, Margin = new Padding(0, 6, 0, 0) };
+            row.Controls.Add(Btn("Connect", 0, delegate
+            {
+                string error = kind == AgentKind.Claude ? AgentSetup.ConnectClaude(App.ExePath) : AgentSetup.ConnectCodex(App.ExePath);
+                if (error != null) MessageBox.Show(this, error, name);
+                refresh();
+            }, false));
+            row.Controls.Add(Btn("Disconnect", 0, delegate
+            {
+                string error = kind == AgentKind.Claude ? AgentSetup.DisconnectClaude() : AgentSetup.DisconnectCodex();
+                if (error != null) MessageBox.Show(this, error, name);
+                refresh();
+            }, false));
+            f.Controls.Add(row);
+            refreshers.Add(refresh);
         }
 
         void BuildToolsPage()
@@ -1030,7 +1274,7 @@ namespace Vitreous
             AddRole(chips, "Text", "Text and icons. Changes when you press \"Restart Vitreous\".", true,
                 delegate { return Custom.TextRgb; }, delegate(int v) { Custom.TextRgb = v; }, delegate { Custom.TextRgb = 0xF5F5F7; });
             AddRole(chips, "Resting pill", "The dark pill the island shrinks to, and the base under the glass.", false,
-                delegate { return Custom.BaseRgb; }, delegate(int v) { Custom.BaseRgb = v; }, delegate { Custom.BaseRgb = Custom.PillBase[0]; });
+                delegate { return Custom.BaseRgb; }, delegate(int v) { Custom.BaseRgb = v; Custom.NotchSolid = -1; }, delegate { Custom.BaseRgb = Custom.PillBase[0]; });
             AddRole(chips, "Pill edge", "The light along the edge of the pill and the glass.", false,
                 delegate { return Custom.EdgeRgb; }, delegate(int v) { Custom.EdgeRgb = v; }, delegate { Custom.EdgeRgb = 0xFFFFFF; });
             AddRole(chips, "Glow", "The soft coloured light inside the open island. Pick a colour to stop it following the album cover.", false,
@@ -1163,9 +1407,9 @@ namespace Vitreous
             refreshers.Add(delegate { middle.SelectedIndex = Math.Max(0, Math.Min(2, Custom.MiddleClick)); });
 
             Section(f, "Tab it opens on");
-            var tab = Combo(f, new object[] { "The one I used last", "Media", "Controls", "Stats", "Clipboard", "Shelf", "Timer", "Calendar", "Tools" }, 260);
+            var tab = Combo(f, new object[] { "The one I used last", "Media", "Controls", "Stats", "Clipboard", "Shelf", "Timer", "Calendar", "Tools", "Code" }, 260);
             tab.SelectedIndexChanged += delegate { if (loading) return; Custom.StartTab = tab.SelectedIndex - 1; Touched(); };
-            refreshers.Add(delegate { tab.SelectedIndex = Math.Max(0, Math.Min(8, Custom.StartTab + 1)); });
+            refreshers.Add(delegate { tab.SelectedIndex = Math.Max(0, Math.Min(9, Custom.StartTab + 1)); });
 
             Section(f, "Keyboard shortcut that opens and closes it");
             var row = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.LeftToRight, WrapContents = false, BackColor = Bg, Margin = new Padding(0, 6, 0, 0) };

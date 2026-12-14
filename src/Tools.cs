@@ -1162,10 +1162,31 @@ partial class Island
     {
         for (int i = 0; i < pillDots.Count; i++)
         {
-            bool selected = Custom.BaseRgb == Custom.PillBase[i] && Custom.EdgeRgb == Custom.PillEdge[i];
+            bool selected = Custom.NotchSolid < 0 && Custom.BaseRgb == Custom.PillBase[i] && Custom.EdgeRgb == Custom.PillEdge[i];
             pillDots[i].BorderBrush = new SolidColorBrush(selected ? Colors.White : Color.FromArgb(0x90, Custom.Wpf(Custom.PillEdge[i]).R, Custom.Wpf(Custom.PillEdge[i]).G, Custom.Wpf(Custom.PillEdge[i]).B));
             pillDots[i].BorderThickness = new Thickness(selected ? 2.5 : 1.5);
         }
+    }
+
+    // A label and a row of flat colours; the first chip turns the flat colour off.
+    void SolidChips(string title, string none, Func<int> get, Action<int> set)
+    {
+        var label = UI.Text(title, 12.5, UI.Fg, FontWeights.Normal);
+        label.Margin = new Thickness(0, 10, 0, 6);
+        settingsStack.Children.Add(label);
+        var wrap = new WrapPanel();
+        var chip = UI.CapsuleText(none, 86, 26, delegate { set(-1); SettingsTouched(); BuildSettingsRows(); });
+        chip.Margin = new Thickness(0, 0, 9, 6);
+        wrap.Children.Add(chip);
+        for (int i = 0; i < Custom.SolidNames.Length; i++)
+        {
+            int which = i;
+            bool selected = get() == Custom.SolidColours[i];
+            var dot = new Border { Width = 26, Height = 26, CornerRadius = new CornerRadius(13), Margin = new Thickness(0, 0, 7, 6), Cursor = Cursors.Hand, ToolTip = Custom.SolidNames[i], Background = new SolidColorBrush(Custom.Wpf(Custom.SolidColours[i])), BorderBrush = new SolidColorBrush(selected ? Colors.White : Color.FromArgb(0x60, 255, 255, 255)), BorderThickness = new Thickness(selected ? 2.5 : 1) };
+            dot.MouseLeftButtonUp += delegate { set(Custom.SolidColours[which]); SettingsTouched(); BuildSettingsRows(); };
+            wrap.Children.Add(dot);
+        }
+        settingsStack.Children.Add(wrap);
     }
 
     void BuildSettingsRows()
@@ -1174,12 +1195,16 @@ partial class Island
         pillDots.Clear();
 
         SSection("Pill");
+        SolidChips("Solid pill colour (shows when the island is closed)", "Off", () => Custom.NotchSolid, v => Custom.NotchSolid = v);
+        var styles = UI.Text("Or a shaded pill style", 12.5, UI.Fg, FontWeights.Normal);
+        styles.Margin = new Thickness(0, 6, 0, 0);
+        settingsStack.Children.Add(styles);
         var wrap = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
         for (int i = 0; i < Custom.PillNames.Length; i++)
         {
             int which = i;
             var dot = new Border { Width = 30, Height = 30, CornerRadius = new CornerRadius(15), Margin = new Thickness(0, 0, 9, 6), Background = new SolidColorBrush(Custom.Wpf(Custom.PillBase[i])), Cursor = Cursors.Hand, ToolTip = Custom.PillNames[i] };
-            dot.MouseLeftButtonUp += delegate { Custom.ApplyPillStyle(which); PaintPillDots(); SettingsTouched(); };
+            dot.MouseLeftButtonUp += delegate { Custom.ApplyPillStyle(which); SettingsTouched(); BuildSettingsRows(); };
             pillDots.Add(dot);
             wrap.Children.Add(dot);
         }
@@ -1203,6 +1228,7 @@ partial class Island
         SToggle("Eyes blink", () => Custom.EyeBlink, v => Custom.EyeBlink = v);
 
         SSection("Glass");
+        SolidChips("Solid menu colour", "Off (glass)", () => Custom.MenuSolid, v => Custom.MenuSolid = v);
         var looks = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
         string[] names = { "Default", "Clear", "Frosted", "Dark", "Vivid" };
         for (int i = 0; i < names.Length; i++)
@@ -1221,6 +1247,7 @@ partial class Island
         SSlider("Corner roundness", 14, 48, () => Custom.Corner, v => Custom.Corner = v, v => v + " px");
         SToggle("Adapt to my wallpaper", () => Custom.Adaptive, v => Custom.Adaptive = v);
         SToggle("Frosted glass", () => Vitreous.App.Options.FrostedGlass, v => Vitreous.App.SetFrostedGlass(v));
+        SToggle("Live glass (hides island from screenshots)", () => Custom.LiveGlass, v => Custom.LiveGlass = v);
 
         SSection("Opening");
         SToggle("Open when the mouse rests on it", () => Custom.OpenOnHover, v => Custom.OpenOnHover = v);
@@ -1250,6 +1277,20 @@ partial class Island
         SSlider("Animation speed", 40, 250, () => Custom.SpeedPercent, v => Custom.SpeedPercent = v, v => v + "%");
         SToggle("Battery saver", () => Custom.BatterySaver, v => Custom.BatterySaver = v);
         SToggle("Give memory back when idle", () => Custom.TrimMemory, v => Custom.TrimMemory = v);
+
+        SSection("Claude Code and Codex");
+        var permChips = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
+        string[] permNames = { "Look only", "Can edit", "Full access" };
+        for (int i = 0; i < permNames.Length; i++)
+        {
+            int which = i;
+            var chip = UI.CapsuleText(permNames[i], 88, 26, delegate { Custom.AgentPermission = which; SettingsTouched(); });
+            chip.Margin = new Thickness(0, 0, 6, 6);
+            permChips.Children.Add(chip);
+        }
+        settingsStack.Children.Add(permChips);
+        SToggle("Pop up when one finishes or needs me", () => Custom.AgentNotify, v => Custom.AgentNotify = v);
+        SToggle("Show it in the notch while working", () => Custom.AgentPill, v => Custom.AgentPill = v);
 
         SSection("Behaviour");
         SToggle("Hide in full screen and games", () => Vitreous.App.Options.HideInFullScreen, v => Vitreous.App.SetHideInFullScreen(v));

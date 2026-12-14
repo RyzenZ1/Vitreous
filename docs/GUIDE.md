@@ -76,6 +76,20 @@ Screenshots are always copied; you can also have them saved in `Pictures\Vitreou
 | Quick launch | Your apps, one click each. |
 | Keep awake | Stops the PC from going to sleep. |
 
+## Code (Claude Code and Codex)
+
+| Option | What it does |
+| --- | --- |
+| Program location | Where `claude` and `codex` are. Leave empty to find them on the PATH and in the usual places. **Check it** runs the program's `--version`. |
+| What they may do | **Look only**, **Can edit** or **Full access**. The same as the chip in the Code tab. |
+| The Code tab opens on | Claude Code or Codex. |
+| Pop up when one finishes, needs me or hits a problem | Not shown while you look at the Code tab, or in front of a full-screen app. |
+| Play a sound too | A soft system sound with the pop-up. |
+| Show it in the notch while one is working | A small icon and a timer in the closed notch. |
+| Connect / Disconnect (terminal sessions) | Adds or removes one entry in `~\.claude\settings.json` (hooks) or `~\.codex\config.toml` (`notify`). A backup is kept beside the file. |
+
+How the Code tab works: your prompt is sent to `claude -p --output-format stream-json --verbose` or `codex exec --json` in the project folder, through standard input. Each step they report becomes one line in the list. Your next prompt resumes the same session (`--resume`, or `codex exec resume`). Pressing stop ends the program and everything it started.
+
 ## Lyrics
 
 Show lyrics, show them first, light up the words as they are sung, and the text size. Lyrics come from lrclib.net; turning them off stops the lookup.
@@ -109,5 +123,15 @@ Show lyrics, show them first, light up the words as they are sung, and the text 
 | `%LOCALAPPDATA%\Vitreous\launch.txt` | Your quick launch apps |
 | `%LOCALAPPDATA%\Vitreous\notes.txt` | Your notes |
 | `%LOCALAPPDATA%\Vitreous\error.log` | Errors, if any |
+| `%LOCALAPPDATA%\Vitreous\agents\events` | Short-lived files from connected terminal sessions (deleted as they are read) |
 | `Pictures\Vitreous` | Saved screenshots |
 | `Documents\Vitreous\Voice memos` | Voice memos |
+
+## Free providers for the Code tab
+
+Install Claude Code and/or Codex first. Then pick a connection in **Customize > Code > Connect through**.
+
+- **Free Claude Code (FCC):** install [free-claude-code](https://github.com/Alishahryar1/free-claude-code), add a provider in its admin page, and choose *Free Claude Code (FCC)*.
+- **FreeLLMAPI:** start [freellmapi](https://github.com/tashfeenahmed/freellmapi), add provider keys there, then choose *FreeLLMAPI* and enter its address and unified key. The desktop app uses `http://127.0.0.1:31415`, a server install `http://localhost:3001`.
+
+Press **Check it** to test the setup. Free providers may log or train on what they receive, so keep private code and secrets away from them.
