@@ -26,11 +26,11 @@ using Microsoft.Win32;
 [assembly: AssemblyTitle("Vitreous")]
 [assembly: AssemblyProduct("Vitreous")]
 [assembly: AssemblyDescription("A glass notch for the top of your Windows 11 screen")]
-[assembly: AssemblyVersion("2.0.0.0")]
-[assembly: AssemblyFileVersion("2.0.0.0")]
+[assembly: AssemblyVersion("3.0.0.0")]
+[assembly: AssemblyFileVersion("3.0.0.0")]
 #if FRIENDS
 [assembly: AssemblyCompany("Vitreous")]
-[assembly: AssemblyCopyright("Copyright (c) 2026 Gamindu Sasmitha (WinUltra); Copyright (c) 2026 {{YOUR_NAME}} (Vitreous). MIT License.")]
+[assembly: AssemblyCopyright("Copyright (c) 2026 Gamindu Sasmitha (WinUltra); Copyright (c) 2026 Aryan Baid (Vitreous). MIT License.")]
 #endif
 
 namespace Vitreous
@@ -270,6 +270,7 @@ namespace Vitreous
         // Customize window (tray thread), live updates and restart.
         static CustomizeForm customize;
         public static void ShowCustomize() { OpenCustomize(); }
+        public static void ShowConsole() { OnIsland(delegate { island.ShowConsole(); }); }
         // The Customize window runs on a thread of its own, so it can be opened from the tray icon or from the island.
         public static void OpenCustomize()
         {
@@ -504,6 +505,7 @@ namespace Vitreous
             var hideNow = new System.Windows.Forms.ToolStripMenuItem("Hide island", null, delegate { App.SetHideIsland(!App.Options.HideIsland); }) { ShortcutKeyDisplayString = "Ctrl+Alt+H" };
             var startup = new System.Windows.Forms.ToolStripMenuItem("Start when I sign in", null, delegate { App.SetStartup(!App.StartsWithWindows); });
             menu.Items.Add(open);
+            menu.Items.Add(new System.Windows.Forms.ToolStripMenuItem("Console player", null, delegate { App.ShowConsole(); }));
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
             menu.Items.Add(clip);
             menu.Items.Add(notes);

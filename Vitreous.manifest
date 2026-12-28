@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Vitreous: runs with normal user rights only, declares Windows 10/11 and system DPI awareness. -->
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
-  <assemblyIdentity version="1.0.0.0" name="Vitreous.app" type="win32" />
+  <assemblyIdentity version="3.0.0.0" name="Vitreous.app" type="win32" />
   <description>Vitreous: a glass notch for the top of your Windows 11 screen</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v2">
     <security>

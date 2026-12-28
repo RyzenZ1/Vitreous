@@ -18,7 +18,8 @@ partial class Island
     readonly Border[] agentButtons = new Border[2];
     readonly Border[] agentIcons = new Border[2];
     readonly TextBlock[] agentNames = new TextBlock[2];
-    Border statusDot, sendButton, modeChip;
+    Border statusDot, sendButton, modeChip, folderChip;
+    const double TileWidth = 104, TileHeight = 32;    // every tile in the top row is the same size
     TextBlock statusText, folderText, modeText, promptHint, sendGlyph;
     StackPanel feed;
     ScrollViewer feedScroll;
@@ -52,12 +53,12 @@ partial class Island
         {
             int which = i;
             var inside = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(7, 0, 7, 0) };
-            agentIcons[i] = new Border { Width = 16, Height = 16, VerticalAlignment = VerticalAlignment.Center };
-            agentNames[i] = UI.Text(AgentHub.Sessions[i].Name, 11.5, UI.Fg, FontWeights.SemiBold);
+            agentIcons[i] = new Border { Width = 22, Height = 22, VerticalAlignment = VerticalAlignment.Center };
+            agentNames[i] = UI.Text(AgentHub.Sessions[i].Name.Split(' ')[0], 11.5, UI.Fg, FontWeights.SemiBold);
             agentNames[i].Margin = new Thickness(6, -1, 0, 0);
             inside.Children.Add(agentIcons[i]);
             inside.Children.Add(agentNames[i]);
-            agentButtons[i] = UI.Capsule(inside, 0, 26, delegate { SelectAgent(which); });
+            agentButtons[i] = UI.Chip(inside, TileWidth, TileHeight, delegate { SelectAgent(which); });
             agentButtons[i].ToolTip = AgentHub.Sessions[i].Name;
         }
         agentButtons[0].Margin = new Thickness(0, 0, 4, 0);
@@ -73,14 +74,16 @@ partial class Island
         status.Children.Add(statusText);
         head.Children.Add(UI.At(status, 1));
 
-        folderText = UI.Text("Choose a folder", 11.5, UI.Fg, FontWeights.SemiBold);
-        var folderChip = UI.Capsule(folderText, 120, 26, ChooseAgentFolder);
+        folderText = UI.Text("Pick folder", 11.5, UI.Fg, FontWeights.SemiBold);
+        folderText.MaxWidth = TileWidth - 20;
+        folderText.TextTrimming = TextTrimming.CharacterEllipsis;
+        folderChip = UI.Chip(folderText, TileWidth, TileHeight, ChooseAgentFolder);
         folderChip.ToolTip = "The project folder it works in";
         folderChip.Margin = new Thickness(0, 0, 4, 0);
         head.Children.Add(UI.At(folderChip, 2));
 
         modeText = UI.Text("Can edit", 11.5, UI.Fg, FontWeights.SemiBold);
-        modeChip = UI.Capsule(modeText, 92, 26, CyclePermission);
+        modeChip = UI.Chip(modeText, TileWidth, TileHeight, CyclePermission);
         modeChip.ToolTip = "What it may do: look only, edit files, or anything";
         head.Children.Add(UI.At(modeChip, 3));
         codePage.Children.Add(head);
@@ -181,10 +184,12 @@ partial class Island
     {
         for (int i = 0; i < 2; i++)
         {
-            agentButtons[i].Background = i == agentIndex ? UI.GlassFill(Plus.AccentColor, 0x90) : UI.CapsuleFill;
-            agentIcons[i].Child = AgentIcons.Element((AgentKind)i, 16);
-            agentNames[i].Visibility = i == agentIndex ? Visibility.Visible : Visibility.Collapsed;    // room for the status
+            agentButtons[i].Background = i == agentIndex ? UI.GlassFill(Plus.AccentColor, 0x80) : UI.ChipFill;
+            agentButtons[i].BorderBrush = i == agentIndex ? UI.ChipEdgeLit : UI.ChipEdge;
+            agentIcons[i].Child = AgentIcons.Element((AgentKind)i, 22);
+            agentButtons[i].BorderThickness = new Thickness(Custom.TileEdge ? 1 : 0);
         }
+        if (folderChip != null && modeChip != null) folderChip.BorderThickness = modeChip.BorderThickness = new Thickness(Custom.TileEdge ? 1 : 0);
         string via = AgentVia.Label(AgentVia.Of(AgentHub.Sessions[agentIndex].Kind));
         promptHint.Text = "Ask " + AgentHub.Sessions[agentIndex].Name + (via.Length > 0 ? " via " + via : "") + "...";
     }
@@ -311,11 +316,13 @@ partial class Island
         statusDot.Background = StateBrush(s.State);
         statusText.Text = HeaderText(s);
         string folder = Custom.AgentFolder;
-        folderText.Text = string.IsNullOrEmpty(folder) ? "Choose a folder" : Path.GetFileName(folder.TrimEnd('\\', '/'));
+        folderText.Text = string.IsNullOrEmpty(folder) ? "Pick folder" : Path.GetFileName(folder.TrimEnd('\\', '/'));
         if (folderText.Text.Length == 0) folderText.Text = folder;
         string[] modes = { "Look only", "Can edit", "Full access" };
         modeText.Text = modes[Math.Max(0, Math.Min(2, Custom.AgentPermission))];
         modeText.Foreground = Custom.AgentPermission == 2 ? UI.Orange : UI.Fg;
+        // the tiles look alike; only the text of "Full access" is orange
+        folderChip.BorderThickness = modeChip.BorderThickness = new Thickness(Custom.TileEdge ? 1 : 0);
         sendGlyph.Text = s.Busy ? "\uE71A" : "\uE724";    // stop or send
         sendButton.ToolTip = s.Busy ? "Stop" : "Send (Enter)";
 

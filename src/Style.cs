@@ -50,6 +50,9 @@ static class Custom
     }
     public static bool PillAlbum = true;    // the pill takes a touch of the album colour while music plays
     public static bool PillGlint = true;    // a glint of light sweeps across the pill when the mouse touches it
+    public static bool GuardClip = true, GuardClear = false, NetAlerts = true, UsbAlerts = true;    // the security alerts
+    public static bool TileEdge = true;        // the thin lit edge on the Code tab buttons
+    public static bool ChargeStats = false;    // while charging, show RAM and CPU in the notch instead of the battery
     public static int IdleLook = 0;         // what the closed notch shows when nothing else is going on: 0 RAM and CPU, 1 the time, 2 only a thin line, 3 only the eyes
     public static bool Eyes = true;         // the two eyes in the middle of the notch
     public static bool EyeBlink = true;
@@ -212,6 +215,12 @@ static class Custom
             case "pillalbum": PillAlbum = B(v, PillAlbum); break;
             case "pillglint": PillGlint = B(v, PillGlint); break;
             case "idlelook": IdleLook = I(v, IdleLook, 0, 3); break;
+            case "chargestats": ChargeStats = B(v, ChargeStats); break;
+            case "tileedge": TileEdge = B(v, TileEdge); break;
+            case "guardclip": GuardClip = B(v, GuardClip); break;
+            case "guardclear": GuardClear = B(v, GuardClear); break;
+            case "netalerts": NetAlerts = B(v, NetAlerts); break;
+            case "usbalerts": UsbAlerts = B(v, UsbAlerts); break;
             case "glowrgb": GlowRgb = v.ToLowerInvariant() == "auto" ? -1 : Hex(v, GlowRgb); break;
             case "eyes": Eyes = B(v, Eyes); break;
             case "eyeblink": EyeBlink = B(v, EyeBlink); break;
@@ -261,6 +270,7 @@ static class Custom
             case "notebody": NoteBody = B(v, NoteBody); break;
             case "notesound": NoteSound = B(v, NoteSound); break;
             case "noteblock": NoteBlock = v; break;
+            default: PlayerLook.Set(key, v); break;    // the player settings keep their own list
         }
     }
 
@@ -288,9 +298,16 @@ static class Custom
         l.Add("notchsolid=" + (NotchSolid < 0 ? "off" : HexText(NotchSolid)));
         l.Add("menusolid=" + (MenuSolid < 0 ? "off" : HexText(MenuSolid)));
         l.Add("liveglass=" + (LiveGlass ? 1 : 0));
+        l.AddRange(PlayerLook.Lines());
         l.Add("pillalbum=" + (PillAlbum ? 1 : 0));
         l.Add("pillglint=" + (PillGlint ? 1 : 0));
         l.Add("idlelook=" + IdleLook);
+        l.Add("chargestats=" + (ChargeStats ? 1 : 0));
+        l.Add("tileedge=" + (TileEdge ? 1 : 0));
+        l.Add("guardclip=" + (GuardClip ? 1 : 0));
+        l.Add("guardclear=" + (GuardClear ? 1 : 0));
+        l.Add("netalerts=" + (NetAlerts ? 1 : 0));
+        l.Add("usbalerts=" + (UsbAlerts ? 1 : 0));
         l.Add("eyes=" + (Eyes ? 1 : 0));
         l.Add("eyeblink=" + (EyeBlink ? 1 : 0));
         l.Add("eyefollow=" + EyeFollow);
@@ -370,7 +387,7 @@ static class Custom
         switch (key)
         {
             case "agentfolder": case "agentpermission": case "claudepath": case "codexpath": case "claudevia": case "codexvia":
-            case "freellmurl": case "freellmmodel": case "freellmkey": return true;
+            case "playerfolder": case "freellmurl": case "freellmmodel": case "freellmkey": return true;
             default: return false;
         }
     }
@@ -438,13 +455,13 @@ static class Custom
     {
         ApplyPreset(0);
         AccentRgb = -1; TextRgb = 0xF5F5F7; ApplyPillStyle(0); SpeedPercent = 100;
-        GlowRgb = -1; PillAlbum = true; PillGlint = true; IdleLook = 0; Eyes = true; EyeBlink = true; EyeFollow = 70; EyeRgb = 0xC8FFB4; Notch = true; Clock24 = 0; SaveShots = true;
+        GlowRgb = -1; PillAlbum = true; PillGlint = true; IdleLook = 0; ChargeStats = false; TileEdge = true; GuardClip = true; GuardClear = false; NetAlerts = true; UsbAlerts = true; Eyes = true; EyeBlink = true; EyeFollow = 70; EyeRgb = 0xC8FFB4; Notch = true; Clock24 = 0; SaveShots = true;
         TopGap = 5; Fps = 0; BatterySaver = true; TrimMemory = true; ScrollVolume = false; MiddleClick = 0;
         RingSeconds = 15; RingForever = false; RingSound = "Alarm01.wav";
         Lyrics = true; LyricsFirst = true; WordFill = true; LyricSize = 17;
         OpenOnHover = true; OpenOnClick = true; HoverDelay = 120; LeaveDelay = 380; StartTab = -1; HotMods = 3; HotKey = 0x20;
         NoteTenths = 42; PopupPercent = 100; NoteBody = true; NoteSound = false; NoteBlock = "";
-        AgentDefault = 0; AgentPermission = 1; AgentFolder = ""; ClaudePath = ""; CodexPath = ""; ClaudeVia = 0; CodexVia = 0; LiveGlass = true; FreeLlmUrl = "http://localhost:3001"; FreeLlmModel = ""; FreeLlmKey = ""; AgentNotify = true; AgentSound = false; AgentPill = true;
+        AgentDefault = 0; AgentPermission = 1; AgentFolder = ""; ClaudePath = ""; CodexPath = ""; ClaudeVia = 0; CodexVia = 0; LiveGlass = true; PlayerLook.Reset(); FreeLlmUrl = "http://localhost:3001"; FreeLlmModel = ""; FreeLlmKey = ""; AgentNotify = true; AgentSound = false; AgentPill = true;
     }
 }
 
@@ -913,6 +930,8 @@ namespace Vitreous
             Controls.Add(side);
 
             BuildGlass();
+            BuildPlayer();
+            BuildSecurity();
             BuildPill();
             BuildColours();
             BuildOpening();
@@ -1047,6 +1066,78 @@ namespace Vitreous
             refreshers.Add(delegate { for (int i = 0; i < dots.Count; i++) { dots[i].Selected = get() == Custom.SolidColours[i]; dots[i].Invalidate(); } });
         }
 
+        void BuildSecurity()
+        {
+            var f = Page("Security", "Security alerts", "Vitreous only watches this PC and tells you in the notch. Nothing is sent anywhere.");
+            ToggleRow(f, "Clipboard guard", "Warns when you copy something that looks like a key, token, private key or password.", delegate { return Custom.GuardClip; }, delegate(bool v) { Custom.GuardClip = v; });
+            ToggleRow(f, "Clear it after 30 seconds", "The copy is removed from the clipboard, if nothing else was copied since.", delegate { return Custom.GuardClear; }, delegate(bool v) { Custom.GuardClear = v; });
+            ToggleRow(f, "Network alerts", "VPN connected or lost, Wi-Fi changed, offline.", delegate { return Custom.NetAlerts; }, delegate(bool v) { Custom.NetAlerts = v; });
+            ToggleRow(f, "USB drive alerts", "A USB drive was plugged in or removed.", delegate { return Custom.UsbAlerts; }, delegate(bool v) { Custom.UsbAlerts = v; });
+        }
+
+        void BuildPlayer()
+        {
+            var f = Page("Player", "Console player", "A terminal-style music window with a slider, cover art, lyrics and a queue. Change every part of it here.");
+            f.Controls.Add(Btn("Open the console player", 0, delegate { Vitreous.App.ShowConsole(); }, false));
+            ToggleRow(f, "Keep it on top of other windows (stops it from going behind them)", "", delegate { return PlayerLook.On("ontop"); }, delegate(bool v) { PlayerLook.Put("ontop", v ? "1" : "0"); });
+            Hint(f, "The console player is a window of its own, opened with the Console button in the Media tab. It works with Spotify, YouTube Music in a browser and any other app that shows in the Windows media controls, or plays a music folder of your own.");
+            Section(f, "Album cover");
+            foreach (string pair in new[] { "cover:Background follows the album cover", "coveraccent:Accent and text follow it too" })
+            {
+                string key = pair.Split(':')[0];
+                ToggleRow(f, pair.Split(':')[1], "", delegate { return PlayerLook.On(key); }, delegate(bool v) { PlayerLook.Put(key, v ? "1" : "0"); });
+            }
+            Section(f, "Theme (used when there is no cover, or the cover colours are off)");
+            var themes = new FlowLayoutPanel { Width = RowW, AutoSize = true, BackColor = Bg };
+            for (int i = 0; i < PlayerLook.Themes.Length; i++) { int which = i; themes.Controls.Add(Btn(PlayerLook.Themes[i], 0, delegate { PlayerLook.Theme(which); Reload(); Touched(); }, false)); }
+            f.Controls.Add(themes);
+            Section(f, "Your own colours");
+            var colours = new FlowLayoutPanel { Width = RowW, AutoSize = true, BackColor = Bg };
+            foreach (string pair in new[] { "bg:Background", "accent:Accent", "text:Text", "dim:Faded text" })
+            {
+                string key = pair.Split(':')[0];
+                colours.Controls.Add(Btn(pair.Split(':')[1] + "...", 0, delegate
+                {
+                    using (var dialog = new ColorDialog { FullOpen = true })
+                    {
+                        var c = PlayerLook.Colour(key);
+                        dialog.Color = System.Drawing.Color.FromArgb(c.R, c.G, c.B);
+                        if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                        PlayerLook.Put(key, (dialog.Color.ToArgb() & 0xFFFFFF).ToString("X6"));
+                        Touched();
+                    }
+                }, false));
+            }
+            f.Controls.Add(colours);
+            Section(f, "Shape and type");
+            PlayerChoice(f, "size", "Size in percent of normal (in the window, Ctrl and the mouse wheel, or Ctrl + and -, also work)", new[] { "50", "60", "70", "80", "90", "100", "120", "150" });
+            PlayerChoice(f, "font", "Font", new[] { "Consolas", "Cascadia Mono", "Courier New", "Lucida Console", "Segoe UI" });
+            PlayerChoice(f, "radius", "Corner radius", new[] { "0", "2", "6", "10", "12" });
+            PlayerChoice(f, "border", "Border thickness", new[] { "0", "1", "2", "3" });
+            PlayerChoice(f, "progress", "Progress bar", new[] { "Slider", "Blocks", "Line" });
+            Hint(f, "Player name");
+            var name = new TextBox { Width = 220, MaxLength = 24, BackColor = Card, ForeColor = Ink, BorderStyle = BorderStyle.FixedSingle };
+            name.TextChanged += delegate { if (loading) return; PlayerLook.Put("name", name.Text.Trim()); Touched(); };
+            f.Controls.Add(name);
+            refreshers.Add(delegate { name.Text = PlayerLook.Get("name"); });
+            Section(f, "Show");
+            foreach (string pair in new[] { "art:Cover art", "pixelart:Pixelated cover (blocky on purpose)", "lyrics:Lyric line", "volume:Volume", "modes:Shuffle and repeat", "counter:Song counter", "tabs:Tab row", "hints:Key hints" })
+            {
+                string key = pair.Split(':')[0];
+                ToggleRow(f, pair.Split(':')[1], "", delegate { return PlayerLook.On(key); }, delegate(bool v) { PlayerLook.Put(key, v ? "1" : "0"); });
+            }
+        }
+
+        // "style" and "bar" are saved as the position in the list, the others as the word itself.
+        void PlayerChoice(FlowLayoutPanel f, string key, string title, string[] items)
+        {
+            Hint(f, title);
+            var box = Combo(f, items, 220);
+            bool byIndex = key == "progress";
+            box.SelectedIndexChanged += delegate { if (loading) return; PlayerLook.Put(key, byIndex ? box.SelectedIndex.ToString() : items[box.SelectedIndex]); Touched(); };
+            refreshers.Add(delegate { box.SelectedIndex = Math.Max(0, byIndex ? PlayerLook.Number(key, items.Length - 1) : Array.IndexOf(items, PlayerLook.Get(key))); });
+        }
+
         void BuildPill()
         {
             var f = Page("Pill", "The pill", "How the closed island looks. It is the part you see all day, so make it yours.");
@@ -1078,6 +1169,7 @@ namespace Vitreous
             var idle = Combo(f, new object[] { "Show RAM and CPU", "Show the time and date", "Only a thin glowing line", "Only the eyes (the narrowest)" }, 260);
             idle.SelectedIndexChanged += delegate { if (loading) return; Custom.IdleLook = idle.SelectedIndex; Touched(); };
             refreshers.Add(delegate { idle.SelectedIndex = Math.Max(0, Math.Min(3, Custom.IdleLook)); });
+            ToggleRow(f, "Show RAM and CPU while charging", "Instead of the battery and the bolt.", delegate { return Custom.ChargeStats; }, delegate(bool v) { Custom.ChargeStats = v; });
             Section(f, "Eyes");
             ToggleRow(f, "Two eyes in the middle that follow the mouse", "Pick their colour on the Colours page.", delegate { return Custom.Eyes; }, delegate(bool v) { Custom.Eyes = v; });
             SliderRow(f, "How far they look towards the mouse", null, 0, 100, delegate { return Custom.EyeFollow; }, delegate(int v) { Custom.EyeFollow = v; }, null);
@@ -1095,6 +1187,7 @@ namespace Vitreous
             AgentProgram(f, AgentKind.Claude, "Claude Code");
             AgentProgram(f, AgentKind.Codex, "Codex");
 
+            ToggleRow(f, "Lit edge on the buttons", "The thin bright outline around the agent, folder and permission buttons.", delegate { return Custom.TileEdge; }, delegate(bool v) { Custom.TileEdge = v; });
             Section(f, "Connect through");
             AgentConnection(f, AgentKind.Claude, "Claude Code");
             AgentConnection(f, AgentKind.Codex, "Codex");

@@ -92,7 +92,15 @@ How the Code tab works: your prompt is sent to `claude -p --output-format stream
 
 ## Lyrics
 
-Show lyrics, show them first, light up the words as they are sung, and the text size. Lyrics come from lrclib.net; turning them off stops the lookup.
+Show lyrics, show them first, light up the words as they are sung, and the text size. Lyrics come from lrclib.net, NetEase and Kugou; turning them off stops the lookup. Long lines scroll sideways.
+
+## Player (console)
+
+Colours, font, corners, borders, progress bar, name, size and which parts are shown.
+
+## Security
+
+Clipboard guard, network alerts and USB drive alerts.
 
 ## Motion and Performance
 

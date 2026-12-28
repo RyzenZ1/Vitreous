@@ -10,11 +10,12 @@ I will answer as soon as I can.
 
 - It runs with normal user rights and never asks for administrator rights.
 - It does not read your keyboard.
-- The only thing it sends over the internet is the song title, artist and length to [lrclib.net](https://lrclib.net) when lyrics are on.
+- With lyrics on, it sends the song title and artist (and the length, for lrclib) to [lrclib.net](https://lrclib.net), NetEase (music.163.com) and Kugou. Kugou falls back to unencrypted `http` if its certificate is rejected.
+- If you choose FreeLLMAPI, it contacts the address you set to check your key.
 - Screenshots, the colour picker and the text extractor work on your PC and are not uploaded.
 - It opens the microphone only while you record a voice memo.
 
-## Claude Code and Codex (version 2)
+## Claude Code and Codex (since version 2)
 
 The Code tab starts the `claude` and `codex` programs on your PC and runs them in the project folder you choose. Please keep in mind:
 

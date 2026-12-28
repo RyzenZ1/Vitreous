@@ -446,14 +446,90 @@ class PrivacyWatch
         return list;
     }
 
+    [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, int flags, System.Text.StringBuilder name, ref int size);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    static readonly Dictionary<string, string> labels = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    // The name a person knows: the program's own description ("Google Chrome", "WhatsApp"), not "WhatsApp.Root".
     static string ProcessLabel(uint pid)
     {
         try
         {
-            var name = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName;
-            return name.Length > 0 ? char.ToUpper(name[0]) + name.Substring(1) : null;
+            string name = Tidy(System.Diagnostics.Process.GetProcessById((int)pid).ProcessName), path = null;
+            if (name == null) return null;
+            IntPtr handle = OpenProcess(0x1000, false, pid);    // PROCESS_QUERY_LIMITED_INFORMATION
+            if (handle != IntPtr.Zero)
+                try { var sb = new System.Text.StringBuilder(520); int size = sb.Capacity; if (QueryFullProcessImageName(handle, 0, sb, ref size)) path = sb.ToString(); }
+                finally { CloseHandle(handle); }
+            if (path == null) return name;
+            lock (labels)
+            {
+                string known;
+                if (labels.TryGetValue(path, out known)) return known;
+            }
+            string label = name;
+            try
+            {
+                var info = System.Diagnostics.FileVersionInfo.GetVersionInfo(path);
+                foreach (string text in new[] { info.FileDescription, info.ProductName })
+                {
+                    string t = (text ?? "").Trim();
+                    if (t.Length > 0 && t.Length <= 28 && t.IndexOf("Operating System", StringComparison.OrdinalIgnoreCase) < 0) { label = t; break; }
+                }
+            }
+            catch (Exception) { }
+            lock (labels) labels[path] = label;
+            return label;
         }
         catch (Exception) { return null; }
+    }
+
+    // Programs that only carry the sound or the picture for another one are not what is using it.
+    static string Tidy(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return null;
+        if (name.EndsWith(".Root", StringComparison.OrdinalIgnoreCase)) name = name.Substring(0, name.Length - 5);
+        string lower = name.ToLowerInvariant();
+        if (lower == "audiodg" || lower == "svchost" || lower == "system" || lower == "idle") return null;
+        return char.ToUpper(name[0]) + name.Substring(1);
+    }
+
+    static string Plain(string s)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (char c in s) if (char.IsLetterOrDigit(c)) sb.Append(char.ToLowerInvariant(c));
+        return sb.ToString();
+    }
+
+    // The live list first, then what Windows' records add. "WhatsApp" and "WhatsAppDesktop" are one program.
+    public static List<string> Merge(IEnumerable<string> live, IEnumerable<string> records)
+    {
+        var result = new List<string>();
+        foreach (string name in live.Concat(records))
+        {
+            string plain = Plain(name);
+            if (plain.Length == 0) continue;
+            if (!result.Any(x => { string o = Plain(x); return o == plain || (Math.Min(o.Length, plain.Length) >= 4 && (o.Contains(plain) || plain.Contains(o))); })) result.Add(name);
+        }
+        return result;
+    }
+
+    // Records that were never closed (the program was killed or crashed) must not show "in use" for ever.
+    static bool StillRunning(string key, DateTime started, bool desktopApp)
+    {
+        if (DateTime.UtcNow - started > TimeSpan.FromHours(12)) return false;
+        if (!desktopApp) return true;
+        try
+        {
+            string exe = key.Substring(key.LastIndexOf('#') + 1);
+            if (exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) exe = exe.Substring(0, exe.Length - 4);
+            var running = System.Diagnostics.Process.GetProcessesByName(exe);
+            bool any = running.Length > 0;
+            foreach (var p in running) p.Dispose();
+            return any;
+        }
+        catch (Exception) { return true; }
     }
     public static List<string> InUse(string capability)
     {
@@ -480,7 +556,12 @@ class PrivacyWatch
             {
                 if (app == null) continue;
                 object start = app.GetValue("LastUsedTimeStart"), stop = app.GetValue("LastUsedTimeStop");
-                if (start is long && (long)start != 0 && stop is long && (long)stop == 0) list.Add(Pretty(name, desktopApp));
+                if (start is long && (long)start != 0 && stop is long && (long)stop == 0)
+                {
+                    DateTime since;
+                    try { since = DateTime.FromFileTimeUtc((long)start); } catch (Exception) { continue; }
+                    if (StillRunning(name, since, desktopApp)) list.Add(Pretty(name, desktopApp));
+                }
             }
         }
     }
@@ -1110,51 +1191,93 @@ static class Plus
 }
 
 // Wraps a TextBlock; when the text is wider than the box it pauses, glides to the end, pauses and glides back.
-class MarqueeBox : Border
+// The song name runs as the same ticker as a lyric line. It follows its text by itself.
+class MarqueeBox : LyricTicker
 {
-    readonly TextBlock text;
-    readonly TranslateTransform shift = new TranslateTransform();
-    string lastText;
+    public MarqueeBox(TextBlock t) : base(t) { }
+    public void Refresh() { }
+}
 
-    public MarqueeBox(TextBlock t)
+class LyricLine { public double Time; public string Text; }
+
+// Where the song is now. Windows only says where it was when the player last reported, and some players
+// report nothing new on resume, so the time spent paused must not be counted as played.
+class SongClock
+{
+    string song;
+    TimeSpan seen, at;
+    DateTimeOffset seenUpdated, since;
+    bool running;
+    double speed = 1;
+
+    public TimeSpan Position(string name, TimeSpan reported, DateTimeOffset updated, bool playing, double rate, DateTimeOffset now)
     {
-        text = t;
-        text.TextTrimming = TextTrimming.None;
-        text.TextWrapping = TextWrapping.NoWrap;
-        text.HorizontalAlignment = HorizontalAlignment.Left;
-        text.RenderTransform = shift;
-        ClipToBounds = true;
-        Child = text;
-        SizeChanged += delegate { Restart(); };
+        bool fresh = name != song || reported != seen || (playing && updated != seenUpdated);
+        if (running && !playing && !fresh) at += TimeSpan.FromSeconds((now - since).TotalSeconds * speed);    // just paused: hold here
+        if (fresh)
+        {
+            at = reported;
+            since = updated.Year < 2000 || updated > now ? now : updated;
+        }
+        else if (playing && !running) since = now;    // resumed: carry on from where it stopped
+        song = name; seen = reported; seenUpdated = updated; running = playing;
+        speed = rate > 0 ? rate : 1;
+        return playing ? at + TimeSpan.FromSeconds((now - since).TotalSeconds * speed) : at;
     }
+}
 
-    public void Refresh()
+// A long lyric line runs as a ticker: it rests, glides left and comes round again after a gap.
+// A line that fits stays still.
+class LyricTicker : Border
+{
+    const double Gap = 50, Rest = 1.2, Speed = 45;    // pixels, seconds, pixels per second
+    readonly TextBlock first, second = new TextBlock();
+    readonly TranslateTransform shift = new TranslateTransform();
+    readonly Canvas canvas;
+    public double Seconds;    // how long the line is sung for, 0 if not known; set before the text
+
+    public LyricTicker(TextBlock line)
     {
-        if (lastText == text.Text) return;
-        lastText = text.Text;
-        Restart();
+        first = line;
+        Margin = first.Margin;    // the box takes the margin, so that both copies of the text stay level
+        first.Margin = new Thickness(0);
+        first.TextWrapping = TextWrapping.NoWrap;
+        first.TextTrimming = TextTrimming.None;
+        foreach (var property in new[] { TextBlock.TextProperty, TextBlock.ForegroundProperty, TextBlock.FontSizeProperty, TextBlock.FontFamilyProperty, TextBlock.FontWeightProperty, UIElement.OpacityProperty, UIElement.RenderTransformProperty })
+            second.SetBinding(property, new System.Windows.Data.Binding { Source = first, Path = new PropertyPath(property) });
+        var row = new StackPanel { Orientation = Orientation.Horizontal, RenderTransform = shift };
+        second.Margin = new Thickness(Gap, 0, 0, 0);
+        row.Children.Add(first);
+        row.Children.Add(second);
+        canvas = new Canvas { Height = Math.Ceiling(first.FontSize * 1.4) };    // a canvas lets the text be wider than the box
+        canvas.Children.Add(row);
+        ClipToBounds = true;
+        Child = canvas;
+        SizeChanged += delegate { Restart(); };
+        System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock)).AddValueChanged(first, delegate { Restart(); });
     }
 
     void Restart()
     {
         shift.BeginAnimation(TranslateTransform.XProperty, null);
         shift.X = 0;
-        if (ActualWidth < 10 || string.IsNullOrEmpty(text.Text)) return;
-        text.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        double over = text.DesiredSize.Width - ActualWidth;
+        second.Visibility = Visibility.Collapsed;
+        if (ActualWidth < 10 || string.IsNullOrEmpty(first.Text)) return;
+        first.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        canvas.Height = Math.Ceiling(first.DesiredSize.Height);
+        double width = first.DesiredSize.Width, over = width - ActualWidth;
         if (over < 2) return;
-        double secs = over / 36.0;
+        second.Visibility = Visibility.Visible;
+        double speed = Speed;    // faster if the end would not be seen before the next line
+        if (Seconds > 0) speed = Math.Max(speed, over / Math.Max(0.5, Seconds - Rest));
+        double travel = width + Gap;
         var a = new DoubleAnimationUsingKeyFrames { RepeatBehavior = RepeatBehavior.Forever };
-        a.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(1.8))));
-        a.KeyFrames.Add(new LinearDoubleKeyFrame(-over - 6, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(1.8 + secs))));
-        a.KeyFrames.Add(new LinearDoubleKeyFrame(-over - 6, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(3.2 + secs))));
-        a.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(3.2 + 2 * secs))));
+        a.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(Rest))));
+        a.KeyFrames.Add(new LinearDoubleKeyFrame(-travel, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(Rest + travel / speed))));
         Timeline.SetDesiredFrameRate(a, 60);
         shift.BeginAnimation(TranslateTransform.XProperty, a);
     }
 }
-
-class LyricLine { public double Time; public string Text; }
 
 // One line of the scrolling lyrics: its text split into words, and how it is moved and sized.
 class LyricRow
@@ -1179,36 +1302,192 @@ static class Lyrics
     {
         // Old .NET Framework apps default to TLS 1.0, which modern sites refuse.
         System.Net.ServicePointManager.SecurityProtocol = (System.Net.SecurityProtocolType)3072 | (System.Net.SecurityProtocolType)768;
+        System.Net.ServicePointManager.DefaultConnectionLimit = 16;    // the default of 2 makes a slow request hold up the next ones
+        System.Net.ServicePointManager.Expect100Continue = false;
+        System.Net.ServicePointManager.DnsRefreshTimeout = 30000;
     }
 
-    public static List<LyricLine> Fetch(string title, string artist, double seconds)
+    // Spotify and YouTube Music give titles like "Artist - Song (Official Video)" or "Artist - Topic"; the lyrics
+    // site knows the plain names, so those extras are taken off.
+    static string Clean(string s)
     {
-        var lines = new List<LyricLine>();
-        try
-        {
-            string q = "track_name=" + Uri.EscapeDataString(title) + "&artist_name=" + Uri.EscapeDataString(artist);
-            string lrc = null;
-            string json = Get("https://lrclib.net/api/get?" + q + (seconds > 0 ? "&duration=" + (int)Math.Round(seconds) : ""));
-            if (json != null) lrc = Synced(new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>);
-            if (string.IsNullOrEmpty(lrc))
-            {
-                json = Get("https://lrclib.net/api/search?" + q);
-                if (json != null)
-                {
-                    var list = new JavaScriptSerializer().DeserializeObject(json) as System.Collections.IEnumerable;
-                    if (list != null)
-                        foreach (object item in list)
-                        {
-                            lrc = Synced(item as Dictionary<string, object>);
-                            if (!string.IsNullOrEmpty(lrc)) break;
-                        }
-                }
-            }
-            if (!string.IsNullOrEmpty(lrc)) lines = Parse(lrc);
-        }
-        catch (Exception ex) { Store.Log("lyrics: " + ex.Message); }
-        return lines;
+        if (string.IsNullOrEmpty(s)) return "";
+        var o = System.Text.RegularExpressions.RegexOptions.IgnoreCase;
+        s = System.Text.RegularExpressions.Regex.Replace(s, @"\s*[\(\[][^\)\]]*(official|video|audio|lyric|visuali[sz]er|remaster|live|version|edition|explicit|feat|ft\.|\bhd\b|\b4k\b)[^\)\]]*[\)\]]", "", o);
+        s = System.Text.RegularExpressions.Regex.Replace(s, @"\s+[-\u2013]\s+(\d{4}\s+)?(remaster(ed)?|single version|radio edit|topic)\b.*$", "", o);
+        s = System.Text.RegularExpressions.Regex.Replace(s, @"\s*[-\u2013]\s*topic$|\s*vevo$", "", o);
+        s = System.Text.RegularExpressions.Regex.Replace(s, @"\s+(feat\.?|ft\.?|featuring)\s+.*$", "", o);
+        return System.Text.RegularExpressions.Regex.Replace(s, @"\s+", " ").Trim();
     }
+
+    // The ways the song might be named: as given, cleaned, and "Artist - Song" split apart.
+    static List<string[]> Names(string title, string artist)
+    {
+        var names = new List<string[]>();
+        Action<string, string> add = delegate(string t, string a)
+        {
+            foreach (var n in names) if (string.Equals(n[0], t, StringComparison.OrdinalIgnoreCase) && string.Equals(n[1], a, StringComparison.OrdinalIgnoreCase)) return;
+            if (t.Length > 0) names.Add(new[] { t, a });
+        };
+        string ct = Clean(title), ca = Clean(artist);
+        add(title, artist);
+        add(ct, ca);
+        int dash = ct.IndexOf(" - ", StringComparison.Ordinal);
+        if (dash > 0) { add(ct.Substring(dash + 3).Trim(), ct.Substring(0, dash).Trim()); add(ct.Substring(dash + 3).Trim(), ca); }
+        int comma = ca.IndexOf(',');
+        if (comma > 0) add(ct, ca.Substring(0, comma).Trim());    // the first of several artists
+        int and = ca.IndexOf(" and ", StringComparison.OrdinalIgnoreCase);
+        if (and > 0) add(ct, ca.Substring(0, and).Trim());
+        return names;
+    }
+
+    // Letters and digits only, so that "Don't Stop!" and "dont stop" are the same name.
+    static string Key(string s) { return System.Text.RegularExpressions.Regex.Replace(Clean(s).ToLowerInvariant(), @"[^\p{L}\p{M}\p{N}]", ""); }
+
+    // Is a search result this song? The title must be the same, and so must an artist. A browser often gives the
+    // uploader instead of the artist, so a length within 2 seconds is accepted in the artist's place.
+    static bool SameSong(List<string[]> names, string title, string artists, double gap)
+    {
+        string t = Key(title);
+        if (t.Length == 0) return false;
+        foreach (var n in names)
+        {
+            if (Key(n[0]) != t) continue;
+            if (gap <= 2) return true;
+            string mine = Key(n[1]);
+            foreach (string one in System.Text.RegularExpressions.Regex.Split(artists ?? "", @"[,&/;、]| and | x "))
+            {
+                string theirs = Key(one);
+                if (theirs.Length > 1 && mine.Contains(theirs)) return true;
+            }
+        }
+        return false;
+    }
+
+    static string Text(Dictionary<string, object> d, string key)
+    {
+        object v;
+        return d != null && d.TryGetValue(key, out v) ? v as string : null;
+    }
+
+    // NetEase lists the artists under "artists" or "ar", each with a "name".
+    static string ArtistsOf(Dictionary<string, object> song)
+    {
+        var all = new List<string>();
+        foreach (object a in Items(song, "artists") ?? Items(song, "ar") ?? new object[0])
+            all.Add(Text(a as Dictionary<string, object>, "name"));
+        return string.Join(",", all.ToArray());
+    }
+
+    // ---- the lyric servers, tried in this order: lrclib.net, then NetEase, then Kugou. All are free and need no account.
+    // A server that cannot be reached is skipped for three minutes. Test hook: the tests point the addresses at a local fake.
+    public static Func<string, string> Rewrite;
+    public static string Status = "none";    // "ok", "none" (the servers answered but have no synced lyrics), "offline" (none could be reached)
+    static readonly DateTime[] downUntil = new DateTime[3];
+    public static string Summary = "";    // what each server said, for the Media tab and the error log
+    static readonly System.Globalization.CultureInfo Inv = System.Globalization.CultureInfo.InvariantCulture;
+
+    sealed class Reply { public string Body; public bool Reached; }
+
+    [ThreadStatic] static string problem;          // why the last request failed, for the Media tab and the log
+    [ThreadStatic] static Func<bool> cancelled;    // true once the song has changed, so that a lookup can stop early
+
+    static Reply Get(string url, bool browser, string referer)
+    {
+        var reply = new Reply();
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            if (cancelled != null && cancelled()) { problem = "cancelled"; return reply; }
+            try
+            {
+                string address = Rewrite != null ? Rewrite(url) : url;
+                var req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(address);
+                req.UserAgent = browser ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36" : "Vitreous/3.0 (https://github.com/RyzenZ1/Vitreous)";
+                if (referer != null) { req.Referer = referer; req.Headers["Cookie"] = "appver=2.0.2; os=pc"; }
+                req.KeepAlive = false;    // a new connection each time: a kept one goes stale after sleep or a network change
+                req.Timeout = address.IndexOf("lrclib", StringComparison.Ordinal) >= 0 ? 20000 : 8000;    // lrclib can be slow
+                req.ReadWriteTimeout = req.Timeout;
+                using (var resp = (System.Net.HttpWebResponse)req.GetResponse())
+                using (var rd = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    reply.Body = rd.ReadToEnd();
+                    reply.Reached = true;
+                }
+                problem = null;
+                return reply;
+            }
+            catch (System.Net.WebException ex)
+            {
+                // "not found" means the server is there; an error, a block or a limit means it is not usable right now
+                var response = ex.Response as System.Net.HttpWebResponse;
+                if (response != null)
+                {
+                    int code = (int)response.StatusCode;
+                    response.Close();
+                    reply.Reached = code < 500 && code != 403 && code != 429;
+                    if (!reply.Reached) problem = code == 429 ? "rate limited (429)" : code == 403 ? "blocked (403)" : "server error " + code;
+                    return reply;
+                }
+                // a dropped connection is tried once more on a fresh one; a timeout is not (it would only double the wait)
+                bool dropped = ex.Status == System.Net.WebExceptionStatus.ConnectFailure || ex.Status == System.Net.WebExceptionStatus.ConnectionClosed
+                    || ex.Status == System.Net.WebExceptionStatus.ReceiveFailure || ex.Status == System.Net.WebExceptionStatus.SendFailure
+                    || ex.Status == System.Net.WebExceptionStatus.KeepAliveFailure;
+                problem = ex.Status == System.Net.WebExceptionStatus.Timeout ? "timeout" : ex.Status.ToString();
+                if (dropped && attempt == 0) { Thread.Sleep(300); continue; }
+                return reply;
+            }
+            catch (Exception ex) { problem = ex.Message; return reply; }
+        }
+        return reply;
+    }
+
+    // Kugou's https certificate is rejected on some networks. Its plain http address is then used; the certificate check
+    // is never switched off. Only the song's name and lyric ids are sent.
+    static Reply GetKugou(string url)
+    {
+        var r = Get(url, true, null);
+        if (!r.Reached && problem == "TrustFailure") r = Get("http://" + url.Substring("https://".Length), true, null);
+        return r;
+    }
+
+    // Did the server really answer? NetEase says "refused" inside a normal reply when it does not like the caller.
+    static bool Answered(Reply r, bool checkCode)
+    {
+        if (!r.Reached) return false;
+        if (!checkCode) return true;
+        var o = Obj(r.Body);
+        if (o != null && Number(o, "code", 200) == 200) return true;
+        problem = o == null ? "unexpected reply" : "refused (code " + Number(o, "code", 0) + ")";
+        return false;
+    }
+
+    static Dictionary<string, object> Obj(string json)
+    {
+        if (string.IsNullOrEmpty(json)) return null;
+        try { return new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>; }
+        catch (Exception) { return null; }
+    }
+
+    static Dictionary<string, object> Child(Dictionary<string, object> d, string key)
+    {
+        object v;
+        return d != null && d.TryGetValue(key, out v) ? v as Dictionary<string, object> : null;
+    }
+
+    static System.Collections.IEnumerable Items(Dictionary<string, object> d, string key)
+    {
+        object v;
+        return d != null && d.TryGetValue(key, out v) && !(v is string) ? v as System.Collections.IEnumerable : null;
+    }
+
+    static double Number(Dictionary<string, object> d, string key, double none)
+    {
+        object v;
+        if (d == null || !d.TryGetValue(key, out v) || v == null) return none;
+        try { return Convert.ToDouble(v, Inv); } catch (Exception) { return none; }
+    }
+
+    static bool IsTimed(string lrc) { return !string.IsNullOrEmpty(lrc) && System.Text.RegularExpressions.Regex.IsMatch(lrc, @"\[\d+:\d+"); }
 
     static string Synced(Dictionary<string, object> d)
     {
@@ -1217,22 +1496,258 @@ static class Lyrics
         return null;
     }
 
-    static string Get(string url)
+    static Reply Ask(string url, ref bool reached)
     {
-        try
-        {
-            var req = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
-            req.UserAgent = "Vitreous/2.0 (https://github.com/{{GITHUB_USER}}/{{REPO}})";
-            req.Timeout = 8000;
-            req.ReadWriteTimeout = 8000;
-            using (var resp = (System.Net.HttpWebResponse)req.GetResponse())
-            using (var rd = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
-                return rd.ReadToEnd();
-        }
-        catch (Exception) { return null; }
+        var r = Get(url, false, null);
+        if (r.Reached) reached = true;
+        return r;
     }
 
-    static List<LyricLine> Parse(string lrc)
+    // From a list of search results, the synced lyrics of the song whose length is closest to ours (within "tolerance" seconds).
+    static string BestSynced(string body, double seconds, double tolerance, List<string[]> mustBe = null)
+    {
+        if (string.IsNullOrEmpty(body)) return null;
+        object[] list = null;
+        try { list = new JavaScriptSerializer().DeserializeObject(body) as object[]; } catch (Exception) { }
+        if (list == null) return null;
+        string best = null;
+        double gap = double.MaxValue;
+        foreach (object item in list)
+        {
+            var d = item as Dictionary<string, object>;
+            string text = Synced(d);
+            if (!IsTimed(text)) continue;
+            double g = seconds > 0 ? Math.Abs(Number(d, "duration", seconds) - seconds) : 0;
+            if (mustBe != null && !SameSong(mustBe, Text(d, "trackName"), Text(d, "artistName"), seconds > 0 ? g : 99)) continue;
+            if (g <= tolerance && g < gap) { gap = g; best = text; }
+        }
+        return best;
+    }
+
+    // lrclib.net: the exact lookup (it needs the song's length to match closely), then a search by track and artist name
+    // for each way the song may be named, and a search by keyword last. At most five requests.
+    const double Close = 6;    // seconds of difference in length that still counts as the same recording
+    [ThreadStatic] static string spare;    // lrclib lyrics for this name but another length
+
+    static string FromLrclib(List<string[]> names, double seconds, ref bool reached)
+    {
+        string length = seconds > 0 ? "&duration=" + (int)Math.Round(seconds) : "";
+        for (int i = 0; i < names.Count && i < 3; i++)
+        {
+            string by = "track_name=" + Uri.EscapeDataString(names[i][0]) + "&artist_name=" + Uri.EscapeDataString(names[i][1]);
+            if (i == 0)
+            {
+                var r = Ask("https://lrclib.net/api/get?" + by + length, ref reached);
+                if (!reached && problem != "timeout") return null;    // the server is not there: no point asking more
+                string exact = Synced(Obj(r.Body));
+                if (IsTimed(exact)) return exact;
+            }
+            string body = Ask("https://lrclib.net/api/search?" + by, ref reached).Body;
+            if (!reached) return null;
+            string lrc = BestSynced(body, seconds, Close);
+            if (lrc != null) return lrc;
+            if (spare == null) spare = BestSynced(body, seconds, double.MaxValue);    // another length: its timing may be off
+        }
+        string keyword = BestSynced(Ask("https://lrclib.net/api/search?q=" + Uri.EscapeDataString((names[0][1] + " " + names[0][0]).Trim()), ref reached).Body, seconds, Close, names);
+        return keyword;
+    }
+
+    static readonly string[] SearchPaths = { "api/search/get/web", "api/search/get", "api/cloudsearch/pc" };
+
+    static string FromNetEase(List<string[]> names, double seconds, ref bool reached)
+    {
+        const string home = "https://music.163.com/";
+        for (int i = 0; i < names.Count && i < 3; i++)
+        {
+            string key = (names[i][1] + " " + names[i][0]).Trim();
+            System.Collections.IEnumerable songs = null;
+            foreach (string path in SearchPaths)    // the first address that gives a readable list is used
+            {
+                var search = Get(home + path + "?type=1&offset=0&limit=6&s=" + Uri.EscapeDataString(key), true, home);
+                if (!Answered(search, true)) continue;
+                var result = Child(Obj(search.Body), "result");
+                if (result != null && (songs = Items(result, "songs")) == null && Number(result, "songCount", -1) == 0) songs = new object[0];
+                if (songs != null) { reached = true; problem = null; break; }
+                string body = search.Body ?? "";
+                problem = "unreadable reply: " + body.Substring(0, Math.Min(80, body.Length)).Replace("\r", " ").Replace("\n", " ");
+            }
+            if (songs == null) return null;
+            string id = null;
+            double gap = 8;
+            foreach (object item in songs)
+            {
+                var d = item as Dictionary<string, object>;
+                if (d == null || !d.ContainsKey("id")) continue;
+                double length = Number(d, "duration", Number(d, "dt", -1));    // in milliseconds
+                double g = seconds > 0 && length > 0 ? Math.Abs(length / 1000.0 - seconds) : 5;
+                if (!SameSong(names, Text(d, "name"), ArtistsOf(d), seconds > 0 && length > 0 ? g : 99)) continue;
+                if (g < gap) { gap = g; id = Convert.ToString(d["id"], Inv); }
+            }
+            if (id == null) continue;
+            var lyric = Get(home + "api/song/lyric?lv=1&kv=1&tv=-1&id=" + Uri.EscapeDataString(id), true, home);
+            if (Answered(lyric, true)) reached = true;
+            var lrc = Child(Obj(lyric.Body), "lrc");
+            object text;
+            if (lrc != null && lrc.TryGetValue("lyric", out text) && IsTimed(text as string)) return (string)text;
+        }
+        return null;
+    }
+
+    static string FromKugou(List<string[]> names, double seconds, ref bool reached)
+    {
+        for (int i = 0; i < names.Count && i < 3; i++)
+        {
+            string key = (names[i][1] + " " + names[i][0]).Trim();
+            var search = GetKugou("https://mobilecdn.kugou.com/api/v3/search/song?format=json&page=1&pagesize=6&keyword=" + Uri.EscapeDataString(key));
+            if (search.Reached) reached = true;
+            var info = Items(Child(Obj(search.Body), "data"), "info");
+            if (info == null) continue;
+            string hash = null;
+            double length = 0, gap = 8;
+            foreach (object item in info)
+            {
+                var d = item as Dictionary<string, object>;
+                object h;
+                if (d == null || !d.TryGetValue("hash", out h) || !(h is string)) continue;
+                double secs = Number(d, "duration", -1);
+                double g = seconds > 0 && secs > 0 ? Math.Abs(secs - seconds) : 5;
+                if (!SameSong(names, Text(d, "songname"), Text(d, "singername"), seconds > 0 && secs > 0 ? g : 99)) continue;
+                if (g < gap) { gap = g; hash = (string)h; length = secs; }
+            }
+            if (hash == null) continue;
+            var found = GetKugou("https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&duration=" + (int)(Math.Max(0, length) * 1000) + "&hash=" + Uri.EscapeDataString(hash) + "&keyword=" + Uri.EscapeDataString(key));
+            if (found.Reached) reached = true;
+            foreach (object item in Items(Obj(found.Body), "candidates") ?? new object[0])
+            {
+                var c = item as Dictionary<string, object>;
+                object id, access;
+                if (c == null || !c.TryGetValue("id", out id) || !c.TryGetValue("accesskey", out access)) continue;
+                var download = GetKugou("https://lyrics.kugou.com/download?ver=1&client=pc&fmt=lrc&charset=utf8&id=" + Uri.EscapeDataString(Convert.ToString(id, Inv)) + "&accesskey=" + Uri.EscapeDataString(Convert.ToString(access, Inv)));
+                if (download.Reached) reached = true;
+                object content;
+                var o = Obj(download.Body);
+                if (o == null || !o.TryGetValue("content", out content) || !(content is string)) continue;
+                try
+                {
+                    string lrc = Encoding.UTF8.GetString(Convert.FromBase64String((string)content)).TrimStart('\uFEFF');
+                    if (IsTimed(lrc)) return lrc;
+                }
+                catch (FormatException) { }
+                break;    // the first candidate is the best match
+            }
+        }
+        return null;
+    }
+
+    // Web pages, shorts and long recordings are not songs, and asking for them only wears the servers out.
+    public static bool Wanted(string title, string artist, double seconds)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return false;
+        if (title.IndexOf('#') >= 0) return false;                    // "#shorts"
+        if (seconds > 1200) return false;                              // a long video, a podcast, a stream
+        if (seconds > 0 && seconds < 30) return false;                 // a clip
+        if (string.IsNullOrWhiteSpace(artist) && title.IndexOf(" - ", StringComparison.Ordinal) < 0) return false;    // "Instagram", "Netflix"
+        return true;
+    }
+
+    static readonly Dictionary<string, List<LyricLine>> remembered = new Dictionary<string, List<LyricLine>>();
+    static readonly Dictionary<string, DateTime> nothingUntil = new Dictionary<string, DateTime>();
+    static readonly object gate = new object();
+
+    public static List<LyricLine> Fetch(string title, string artist, double seconds) { return Fetch(title, artist, seconds, null); }
+
+    public static List<LyricLine> Fetch(string title, string artist, double seconds, Func<bool> cancel)
+    {
+        lock (gate)    // one lookup at a time, so that skipping through songs does not pile up requests
+        {
+            cancelled = cancel;
+            var lines = new List<LyricLine>();
+            string cacheKey = (title ?? "").Trim().ToLowerInvariant() + "|" + (artist ?? "").Trim().ToLowerInvariant();
+            lock (remembered)
+            {
+                List<LyricLine> hit;
+                if (remembered.TryGetValue(cacheKey, out hit)) { Status = "ok"; Summary = "remembered"; return new List<LyricLine>(hit); }
+                DateTime until;
+                if (nothingUntil.TryGetValue(cacheKey, out until) && until > DateTime.Now) { Status = "none"; Summary = "remembered: nothing found a moment ago"; return lines; }
+            }
+            if (cancel != null && cancel()) { Status = "stale"; Summary = "cancelled"; return lines; }
+
+            string[] said = { "not asked", "not asked", "not asked" };
+            string[] servers = { "lrclib", "NetEase", "Kugou" };
+            int answered = 0;
+            try
+            {
+                var names = Names(title, artist ?? "");
+                string lrc = null;
+                DateTime now = DateTime.Now;
+                bool allDown = downUntil[0] > now && downUntil[1] > now && downUntil[2] > now;    // then every one is tried again
+                // All three are asked at once, so that a slow one does not hold up the others.
+                string[] got = new string[3], why = new string[3];
+                string other = null;
+                bool[] done = new bool[3], seenBy = new bool[3];
+                bool enough = false;
+                var changed = new object();
+                for (int i = 0; i < 3; i++)
+                {
+                    if (!allDown && downUntil[i] > now) { said[i] = "skipped (it failed a moment ago)"; done[i] = true; continue; }
+                    int n = i;
+                    var worker = new Thread(delegate()
+                    {
+                        bool seen = false;
+                        string text = null;
+                        problem = null;
+                        spare = null;
+                        cancelled = delegate { return enough || (cancel != null && cancel()); };
+                        try { text = n == 0 ? FromLrclib(names, seconds, ref seen) : n == 1 ? FromNetEase(names, seconds, ref seen) : FromKugou(names, seconds, ref seen); }
+                        catch (Exception ex) { Store.Log("lyric server " + servers[n] + ": " + ex.Message); }
+                        lock (changed) { got[n] = text; why[n] = problem; seenBy[n] = seen; if (n == 0) other = spare; done[n] = true; Monitor.PulseAll(changed); }
+                    });
+                    worker.IsBackground = true;
+                    worker.Start();
+                }
+                lock (changed)
+                {
+                    DateTime stopAt = DateTime.MaxValue;
+                    while (!(done[0] && done[1] && done[2]))
+                    {
+                        if (cancel != null && cancel()) break;
+                        if (!string.IsNullOrEmpty(got[0])) break;    // lrclib's is preferred: nothing to wait for
+                        if (stopAt == DateTime.MaxValue && (!string.IsNullOrEmpty(got[1]) || !string.IsNullOrEmpty(got[2]))) stopAt = DateTime.Now.AddSeconds(3);
+                        if (DateTime.Now >= stopAt) break;
+                        Monitor.Wait(changed, 100);
+                    }
+                    enough = true;
+                    for (int i = 0; i < 3; i++)
+                    {
+                        if (string.IsNullOrEmpty(lrc)) lrc = got[i];
+                        if (!done[i]) { said[i] = "not waited for"; continue; }
+                        if (said[i] != "not asked") continue;
+                        if (seenBy[i]) answered++;
+                        else if (why[i] != "cancelled") downUntil[i] = DateTime.Now.AddSeconds(why[i] != null && why[i].StartsWith("rate", StringComparison.Ordinal) ? 60 : 15);
+                        said[i] = !string.IsNullOrEmpty(got[i]) ? "found it" : seenBy[i] ? "no match" : "did not answer" + (why[i] != null ? " (" + why[i] + ")" : "");
+                    }
+                    if (string.IsNullOrEmpty(lrc)) lrc = other;
+                }
+                if (!string.IsNullOrEmpty(lrc)) lines = Parse(lrc);
+            }
+            catch (Exception ex) { Store.Log("lyrics: " + ex.Message); }
+            Summary = servers[0] + ": " + said[0] + ", " + servers[1] + ": " + said[1] + ", " + servers[2] + ": " + said[2];
+            bool anyFailed = false;
+            foreach (string x in said) if (x.StartsWith("did not answer", StringComparison.Ordinal) || x.StartsWith("skipped", StringComparison.Ordinal)) anyFailed = true;
+            bool stopped = cancel != null && cancel();
+            // "none" only when every server was asked and answered; otherwise the song may simply not have been checked everywhere
+            Status = stopped ? "stale" : lines.Count > 0 ? "ok" : answered == 0 ? "offline" : anyFailed ? "partial" : "none";
+            lock (remembered)
+            {
+                if (lines.Count > 0) { if (remembered.Count >= 80) remembered.Clear(); remembered[cacheKey] = lines; }
+                else if (Status == "none") { if (nothingUntil.Count >= 200) nothingUntil.Clear(); nothingUntil[cacheKey] = DateTime.Now.AddMinutes(10); }
+            }
+            if (Status != "ok" && Status != "stale") Store.Log("lyrics for \"" + title + "\" by \"" + artist + "\" (" + (int)seconds + " s): " + Summary + " -> " + Status);
+            return new List<LyricLine>(lines);
+        }
+    }
+
+    public static List<LyricLine> Parse(string lrc)
     {
         var list = new List<LyricLine>();
         var rx = new System.Text.RegularExpressions.Regex(@"\[(\d+):(\d+(?:\.\d+)?)\]");
@@ -1413,6 +1928,30 @@ static class UI
         host.Children.Add(content);
         var b = Button(host, width, height, height / 2, CapsuleFill, click);
         b.BorderBrush = Specular;
+        b.BorderThickness = new Thickness(1);
+        return b;
+    }
+
+    // A rounded tile for a button (not a pill): a faint glass fill, a thin lit edge, and optionally a tint.
+    public static readonly Brush ChipFill = MakeChipFill(0x26, 0x0A), ChipEdge = MakeChipFill(0x66, 0x16), ChipEdgeLit = MakeChipFill(0xB0, 0x40);
+
+    static Brush MakeChipFill(byte top, byte bottom)
+    {
+        var b = new LinearGradientBrush { StartPoint = new Point(0.5, 0), EndPoint = new Point(0.5, 1) };
+        b.GradientStops.Add(new GradientStop(Color.FromArgb(top, 255, 255, 255), 0));
+        b.GradientStops.Add(new GradientStop(Color.FromArgb(bottom, 255, 255, 255), 1));
+        b.Freeze();
+        return b;
+    }
+
+    public static Border Chip(UIElement content, double width, double height, Action click)
+    {
+        var host = new Grid();
+        var fe = content as FrameworkElement;
+        if (fe != null) { fe.HorizontalAlignment = HorizontalAlignment.Center; fe.VerticalAlignment = VerticalAlignment.Center; }
+        host.Children.Add(content);
+        var b = Button(host, width, height, Math.Round(height * 0.36), ChipFill, click);
+        b.BorderBrush = ChipEdge;
         b.BorderThickness = new Thickness(1);
         return b;
     }
@@ -1824,8 +2363,10 @@ partial class Island : Window
         return b;
     }
     List<LyricLine> lyricLines = new List<LyricLine>();
+    LyricTicker lyricTicker;
     int lyricIndex = -2, lyricVersion;
-    string lyricsKey;
+    string lyricsKey, lyricNote = "";
+    int lyricRetries;
     Border coffeeBtn;
     TextBlock coffeeGlyph;
     bool awake;
@@ -2210,6 +2751,8 @@ partial class Island : Window
         fringe.BorderThickness = Custom.Notch ? new Thickness(1.2, 0, 1.2, 1.2) : new Thickness(1.2);
         // The camera/mic dot rides just right of the island, like the iPhone's.
         privacyShift.X = w / 2 + 14;
+        islandHalf = w / 2;
+        PlaceChip();
         privacyDot.Margin = new Thickness(0, Gap + h / 2 - 5.5, 0, 0);
     }
 
@@ -2328,6 +2871,8 @@ partial class Island : Window
             }
         });
         Safe(delegate { RefreshSurface(); });
+        Safe(delegate { ConsoleStyleChanged(); });
+        Safe(delegate { if (codePage != null) PaintAgentButtons(); });
         Safe(delegate
         {
             if (mode == Mode.Collapsed)
@@ -2392,6 +2937,7 @@ partial class Island : Window
         Native.SetWindowLong(hwnd, -20, ex | 0x08000000 | 0x80);    // WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
         HwndSource.FromHwnd(hwnd).AddHook(WndProc);
         ApplyCaptureExclusion();
+        InitGuard();
         RegisterOpenHotkey();    // Ctrl+Alt+Space unless another shortcut was chosen
         // The island notices a game or video going full screen the moment it comes to the front, without checking all the time.
         foregroundProc = delegate(IntPtr eh, uint ee, IntPtr ew, int eo, int ec, uint et, uint em) { Dispatcher.BeginInvoke(new Action(Poll)); };
@@ -2409,11 +2955,7 @@ partial class Island : Window
         fmtExclude = Native.RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
         fmtCanInclude = Native.RegisterClipboardFormat("CanIncludeInClipboardHistory");
         fmtViewerIgnore = Native.RegisterClipboardFormat("Clipboard Viewer Ignore");
-#if FRIENDS
-        if (Vitreous.App.Options.ClipboardHistory) Native.AddClipboardFormatListener(hwnd);
-#else
-        Native.AddClipboardFormatListener(hwnd);
-#endif
+        Native.AddClipboardFormatListener(hwnd);    // the clipboard guard needs it even when history is off
     }
 
     void OnLoaded(object sender, EventArgs e)
@@ -2451,8 +2993,7 @@ partial class Island : Window
 
     public void SetClipboardHistory(bool on)
     {
-        if (on) Native.AddClipboardFormatListener(hwnd);
-        else { Native.RemoveClipboardFormatListener(hwnd); clips.RemoveAll(c => !c.Pinned); RenderClips(); }
+        if (!on) { clips.RemoveAll(c => !c.Pinned); RenderClips(); }    // the listener stays: the clipboard guard uses it
     }
 
     public void SetNotifications(bool on)
@@ -2882,10 +3423,27 @@ partial class Island : Window
         UpdateCollapsed();
     }
 
-    bool HasRealStatus() { return timerRunning || stopwatch.IsRunning || Memo.Recording || AgentBusyForPill() || playing || (onAc && batteryPercent >= 0 && batteryPercent < 100 && charging); }
+    bool Charging() { return onAc && batteryPercent >= 0 && batteryPercent < 100 && charging; }
+
+    // Charging with "RAM and CPU while charging" on: the notch shows those, whatever the idle look is.
+    bool ChargeStatsNow() { return Custom.ChargeStats && Charging(); }
+    int IdleLookNow { get { return ChargeStatsNow() ? 0 : Custom.IdleLook; } }
+
+    static readonly Brush BadgeGrey = UI.GlassFill(Color.FromRgb(0x9A, 0x9A, 0xAA), 0x3C);
+    static readonly Brush BadgeGreen = UI.GlassFill(Color.FromRgb(0x30, 0xD1, 0x58), 0x66);
+    static readonly System.Windows.Media.Effects.Effect BoltGlow = MakeGlow();
+
+    static System.Windows.Media.Effects.Effect MakeGlow()
+    {
+        var glow = new System.Windows.Media.Effects.DropShadowEffect { Color = Color.FromRgb(0x30, 0xD1, 0x58), BlurRadius = 9, ShadowDepth = 0, Opacity = 0.95 };
+        glow.Freeze();
+        return glow;
+    }
+
+    bool HasRealStatus() { return timerRunning || stopwatch.IsRunning || Memo.Recording || AgentBusyForPill() || playing || (Charging() && !Custom.ChargeStats); }
 
     // With the clock turned on there is always something to show, so the island is a small pill with the time rather than a thin line.
-    bool HasStatus() { return HasRealStatus() || Custom.IdleLook != 2; }
+    bool HasStatus() { return HasRealStatus() || IdleLookNow != 2; }
 
     static string ClockText()
     {
@@ -2905,6 +3463,9 @@ partial class Island : Window
         pillIcon.Visibility = Visibility.Collapsed;
         pillText.Visibility = Visibility.Collapsed;
         pillBars.Visibility = Visibility.Collapsed;
+        pillBadge.Background = BadgeGrey;    // the plain glass badge; charging tints it below
+        pillIcon.FontSize = 12.8;
+        pillIcon.Effect = null;
 
         if (timerRunning)
         {
@@ -2943,14 +3504,17 @@ partial class Island : Window
         else if (HasRealStatus())
         {
             pillIcon.Text = ""; pillIcon.Foreground = UI.Green; pillIcon.Visibility = Visibility.Visible;
+            pillBadge.Background = BadgeGreen;    // a green glass badge with a glowing, larger bolt
+            pillIcon.FontSize = 15;
+            pillIcon.Effect = BoltGlow;
             pillText.Text = batteryPercent + "%"; pillText.Foreground = UI.Green; pillText.Visibility = Visibility.Visible;
         }
 
         // "clockMode" is the idle notch: RAM and CPU (or the time) at the sides, the eyes in the middle.
         bool wasClock = clockMode;
-        bool idle = !HasRealStatus() && Custom.IdleLook != 2;
+        bool idle = !HasRealStatus() && IdleLookNow != 2;
         clockMode = idle;
-        statsMode = idle && Custom.IdleLook == 0;
+        statsMode = idle && IdleLookNow == 0;
         pillLeft.Visibility = idle ? Visibility.Collapsed : Visibility.Visible;
         pillRight.Visibility = idle ? Visibility.Collapsed : Visibility.Visible;
         statLeft.Visibility = idle ? Visibility.Visible : Visibility.Collapsed;
@@ -3093,8 +3657,8 @@ partial class Island : Window
 
     void UpdatePrivacy()
     {
-        var cam = PrivacyWatch.InUse("webcam").Concat(PrivacyWatch.LiveCamera()).Distinct().ToList();
-        var mic = PrivacyWatch.InUse("microphone").Concat(PrivacyWatch.LiveMicrophone()).Distinct().ToList();
+        var cam = PrivacyWatch.Merge(PrivacyWatch.LiveCamera(), PrivacyWatch.InUse("webcam"));
+        var mic = PrivacyWatch.Merge(PrivacyWatch.LiveMicrophone(), PrivacyWatch.InUse("microphone"));
         string started = cam.FirstOrDefault(a => !camApps.Contains(a));
         bool camStarted = started != null;
         if (started == null) started = mic.FirstOrDefault(a => !micApps.Contains(a));
@@ -3122,6 +3686,7 @@ partial class Island : Window
             privacyLabel.Text = any ? "● " + string.Join(", ", cam.Concat(mic).Distinct()) : "";
             privacyLabel.Foreground = cam.Count > 0 ? UI.Green : UI.Orange;
         }
+        ShowPrivacyChip(cam, mic);
         if (started != null)
         {
             var p = camStarted ? MakePopup("", UI.Green, "Camera in use", false) : MakePopup("", UI.Orange, "Microphone in use", false);
@@ -3409,11 +3974,6 @@ partial class Island : Window
         tabsHost.Children.Add(tabs);
         tabs.SizeChanged += delegate { if (pillPending) { pillPending = false; MovePill(false); } };
         bar.Children.Add(UI.At(tabsHost, 0));
-        privacyLabel = UI.Text("", 12, UI.Orange, FontWeights.SemiBold);
-        privacyLabel.Margin = new Thickness(0, 0, 12, 0);
-        privacyLabel.HorizontalAlignment = HorizontalAlignment.Right;
-        privacyLabel.MaxWidth = 150;
-        bar.Children.Add(UI.At(privacyLabel, 0));
         batteryLabel = UI.Text("", 12.5, UI.Dim, FontWeights.SemiBold);
         batteryLabel.Margin = new Thickness(0, 0, 4, 0);
         var barRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -3557,15 +4117,23 @@ partial class Island : Window
         lyricsToggle = UI.CapsuleText("Lyrics", 56, 24, delegate { lyricsPref = true; ApplyLyricsView(true); });
         var appRow = UI.Columns(UI.Star, UI.Auto);
         appRow.Children.Add(UI.At(mediaApp, 0));
-        appRow.Children.Add(UI.At(lyricsToggle, 1));
+        // the console player is a window of its own; the Media tab keeps its look
+        var consoleButton = UI.CapsuleText("Console", 66, 24, delegate { ShowConsole(); });
+        appRow.Children.Add(UI.At(consoleButton, 1));
         info.Children.Add(appRow);
         mediaMarquee = new MarqueeBox(mediaTitle);
         info.Children.Add(mediaMarquee);
-        info.Children.Add(mediaArtist);
+        // the artist on the left; the Lyrics button, when lyrics were found, right under the Console button
+        var artistRow = UI.Columns(UI.Star, UI.Auto);
+        mediaArtist.TextTrimming = TextTrimming.CharacterEllipsis;
+        artistRow.Children.Add(UI.At(mediaArtist, 0));
+        artistRow.Children.Add(UI.At(lyricsToggle, 1));
+        info.Children.Add(artistRow);
         lyricLine = UI.Text("", 12.5, Plus.Accent, FontWeights.SemiBold);
-        lyricLine.Margin = new Thickness(0, 5, 0, 0);
         lyricLine.RenderTransform = new TranslateTransform();
-        info.Children.Add(lyricLine);
+        lyricLine.Margin = new Thickness(0, 5, 0, 0);
+        lyricTicker = new LyricTicker(lyricLine);
+        info.Children.Add(lyricTicker);
 
         progressRow = new Grid { Margin = new Thickness(0, 14, 0, 0) };
         progressRow.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -3632,8 +4200,7 @@ partial class Island : Window
             {
                 var tl = s.GetTimelineProperties();
                 len = tl.EndTime - tl.StartTime;
-                pos = tl.Position - tl.StartTime;
-                if (playing) pos += DateTimeOffset.Now - tl.LastUpdatedTime;
+                pos = PositionNow(s, tl);
             }
         }
         catch (Exception) { }
@@ -3701,6 +4268,14 @@ partial class Island : Window
         coffeeBtn.ToolTip = awake ? "Keeping this PC awake" : "Keep this PC awake";
     }
 
+    readonly SongClock songClock = new SongClock();
+
+    TimeSpan PositionNow(Windows.Media.Control.GlobalSystemMediaTransportControlsSession s, Windows.Media.Control.GlobalSystemMediaTransportControlsSessionTimelineProperties tl)
+    {
+        double rate = s.GetPlaybackInfo().PlaybackRate ?? 1;
+        return songClock.Position(mediaKey, tl.Position - tl.StartTime, tl.LastUpdatedTime, playing, rate, DateTimeOffset.Now);
+    }
+
     bool SongPosition(out TimeSpan pos, out TimeSpan len)
     {
         pos = TimeSpan.Zero;
@@ -3712,8 +4287,7 @@ partial class Island : Window
             {
                 var tl = s.GetTimelineProperties();
                 len = tl.EndTime - tl.StartTime;
-                pos = tl.Position - tl.StartTime;
-                if (playing) pos += DateTimeOffset.Now - tl.LastUpdatedTime;
+                pos = PositionNow(s, tl);
                 return len.TotalSeconds >= 1;
             }
         }
@@ -3726,27 +4300,47 @@ partial class Island : Window
         lyricLines = new List<LyricLine>();
         lyricIndex = -2;
         int version = ++lyricVersion;
-        if (lyricLine != null) lyricLine.Text = "";
+        bool enabled = Plus.LyricsOn && Custom.Lyrics;
+        lyricNote = !enabled ? "Lyrics are off (Customize > Lyrics)" : string.IsNullOrEmpty(title) ? "" : "Looking for lyrics...";
+        if (lyricLine != null) lyricLine.Text = lyricNote;
         lyricRows.Clear();
         if (lyricStack != null) lyricStack.Children.Clear();
         ApplyLyricsView(false);
-        if (!(Plus.LyricsOn && Custom.Lyrics) || string.IsNullOrEmpty(title)) return;
+        if (!enabled || string.IsNullOrEmpty(title)) return;
         string t = title, a = artist ?? "";
-        TimeSpan p0, l0;
-        SongPosition(out p0, out l0);
-        double seconds = l0.TotalSeconds;
-        ThreadPool.QueueUserWorkItem(delegate
+        // Right after a track change Windows may still report the previous song's length, so the lookup waits a moment.
+        Later(1200, delegate
         {
-            var found = Lyrics.Fetch(t, a, seconds);
-            Ui(delegate
+            if (version != lyricVersion) return;
+            TimeSpan p0, l0;
+            SongPosition(out p0, out l0);
+            double seconds = l0.TotalSeconds;
+            if (!Lyrics.Wanted(t, a, seconds))    // a web page, a short or a long video: nothing to look up, and nothing to say
             {
-                if (version != lyricVersion) return;
-                lyricLines = found;
-                lyricIndex = -2;
-                BuildLyricRows();
-                ApplyLyricsView(true);
-                UpdateLyric();
-                UpdateTickRate();
+                lyricNote = "";
+                if (lyricLine != null) lyricLine.Text = "";
+                return;
+            }
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                var found = Lyrics.Fetch(t, a, seconds, delegate { return version != lyricVersion; });
+                Ui(delegate
+                {
+                    if (version != lyricVersion) return;
+                    lyricLines = found;
+                    string status = Lyrics.Status;
+                    lyricNote = found.Count > 0 ? "" : status == "offline" ? "Can't reach the lyrics servers" : status == "partial" ? "No lyrics yet, not every server answered. Trying again..." : "No synced lyrics found for this song";
+                    if (found.Count == 0 && (status == "offline" || status == "partial") && lyricRetries < 5)
+                    {
+                        int wait = new[] { 15, 30, 60, 120, 180 }[lyricRetries++];    // a longer wait each time, so that the servers are not hammered
+                        Later(wait * 1000, delegate { if (version == lyricVersion && lyricLines.Count == 0) LoadLyrics(); });
+                    }
+                    lyricIndex = -2;
+                    BuildLyricRows();
+                    ApplyLyricsView(true);
+                    UpdateLyric();
+                    UpdateTickRate();
+                });
             });
         });
     }
@@ -3755,7 +4349,7 @@ partial class Island : Window
     void UpdateLyric()
     {
         if (lyricLine == null) return;
-        if (lyricLines.Count == 0) { if (lyricLine.Text.Length > 0) lyricLine.Text = ""; return; }
+        if (lyricLines.Count == 0) { if (lyricLine.Text != lyricNote) lyricLine.Text = lyricNote; return; }
         TimeSpan pos, len;
         if (!SongPosition(out pos, out len)) return;
         double now = pos.TotalSeconds + 0.2;
@@ -3775,6 +4369,7 @@ partial class Island : Window
             StyleLyricRows(idx, !snap);
             if (idx >= 0 && Custom.WordFill) LightLine(idx, Math.Max(0, pos.TotalSeconds - lyricLines[idx].Time));
         }
+        lyricTicker.Seconds = idx >= 0 && idx + 1 < lyricLines.Count ? lyricLines[idx + 1].Time - lyricLines[idx].Time : 0;
         lyricLine.Text = idx < 0 ? "" : (lyricLines[idx].Text.Length > 0 ? lyricLines[idx].Text : "\u266A");
         lyricLine.Opacity = 0;
         lyricLine.BeginAnimation(OpacityProperty, Anim(1, 340, new CubicEase { EasingMode = EasingMode.EaseOut }, 0));
@@ -4267,27 +4862,55 @@ partial class Island : Window
         {
             mediaManager = await MediaManager.RequestAsync();
             propsHandler = (s, a) => Ui(RefreshMedia);
-            playbackHandler = (s, a) => Ui(RefreshMedia);
+            playbackHandler = (s, a) => Ui(Repick);
             mediaManager.CurrentSessionChanged += (s, a) => Ui(HookSession);
+            mediaManager.SessionsChanged += (s, a) => Ui(HookSession);
             HookSession();
         }
         catch (Exception ex) { Store.Log("media: " + ex.Message); }
+    }
+
+    readonly List<MediaSession> hookedSessions = new List<MediaSession>();
+
+    // With Spotify paused and YouTube Music playing in a browser, Windows may still call Spotify "current".
+    // The app that is playing is followed; when none is, the one Windows names.
+    MediaSession BestSession()
+    {
+        var current = mediaManager.GetCurrentSession();
+        try
+        {
+            if (current != null && current.GetPlaybackInfo().PlaybackStatus == PlaybackStatus.Playing) return current;
+            foreach (var other in mediaManager.GetSessions())
+                if (other.GetPlaybackInfo().PlaybackStatus == PlaybackStatus.Playing) return other;
+        }
+        catch (Exception) { }
+        return current;
+    }
+
+    void Repick()
+    {
+        MediaSession best = null;
+        try { best = BestSession(); } catch (Exception) { }
+        bool other = best != null && (session == null || best.SourceAppUserModelId != session.SourceAppUserModelId);
+        if (other) HookSession(); else RefreshMedia();
     }
 
     void HookSession()
     {
         try
         {
-            if (session != null)
+            foreach (var old in hookedSessions)
             {
-                session.MediaPropertiesChanged -= propsHandler;
-                session.PlaybackInfoChanged -= playbackHandler;
+                old.MediaPropertiesChanged -= propsHandler;
+                old.PlaybackInfoChanged -= playbackHandler;
             }
-            session = mediaManager.GetCurrentSession();
-            if (session != null)
+            hookedSessions.Clear();
+            session = BestSession();
+            foreach (var each in mediaManager.GetSessions())    // so that a change in any app is noticed
             {
-                session.MediaPropertiesChanged += propsHandler;
-                session.PlaybackInfoChanged += playbackHandler;
+                each.MediaPropertiesChanged += propsHandler;
+                each.PlaybackInfoChanged += playbackHandler;
+                hookedSessions.Add(each);
             }
         }
         catch (Exception ex) { Store.Log("media session: " + ex.Message); session = null; }
@@ -4335,19 +4958,21 @@ partial class Island : Window
         {
             if (s != null)
             {
-                isPlaying = s.GetPlaybackInfo().PlaybackStatus == PlaybackStatus.Playing;
+                var playback = s.GetPlaybackInfo();
+                isPlaying = playback != null && playback.PlaybackStatus == PlaybackStatus.Playing;
                 var props = await s.TryGetMediaPropertiesAsync();
                 if (version != mediaVersion) return;
-                newTitle = props.Title;
-                newArtist = props.Artist;
+                if (props != null) { newTitle = props.Title; newArtist = props.Artist; }
                 string key = s.SourceAppUserModelId + "|" + newTitle + "|" + newArtist;
                 bool newTrack = key != mediaKey, artChanged = false;
                 if (newTrack) { art = null; mediaArtHash = null; }
                 // Browsers (Brave, Chrome, Edge) hand Windows the real cover a moment after the title, and
                 // until then Windows shows the browser's own icon. So the cover is looked at on every
                 // refresh, not only when the song changes, and swapped in as soon as it is different.
-                if (props.Thumbnail != null)
+                if (props != null && props.Thumbnail != null)
                 {
+                  try    // a cover that cannot be read (Windows says "device is not ready") must not lose the song itself
+                  {
                     var ms = new MemoryStream();
                     using (var ras = await props.Thumbnail.OpenReadAsync())
                     using (var st = ras.AsStreamForRead())
@@ -4368,6 +4993,8 @@ partial class Island : Window
                         mediaArtHash = artHash;
                         artChanged = true;
                     }
+                  }
+                  catch (Exception ex) { Store.Log("cover read: " + ex.Message); }
                 }
                 if (version != mediaVersion) return;
                 mediaKey = key;
@@ -4390,7 +5017,7 @@ partial class Island : Window
         artist = newArtist;
         UpdateMediaUi();
         UpdateCollapsed();
-        if (mediaKey != lyricsKey) { lyricsKey = mediaKey; LoadLyrics(); }
+        if (mediaKey != lyricsKey) { lyricsKey = mediaKey; lyricRetries = 0; LoadLyrics(); }
         UpdateTickRate();
     }
 
@@ -4494,6 +5121,8 @@ partial class Island : Window
     void ReadClipboard()
     {
         if (DateTime.Now < ignoreClipUntil) return;
+        bool keep = HistoryOn();
+        if (!keep && !Custom.GuardClip) return;
         try
         {
             // Password managers mark their copies with these formats; Windows' own history skips them too.
@@ -4503,9 +5132,13 @@ partial class Island : Window
             if (Clipboard.ContainsText())
             {
                 string text = Clipboard.GetText();
-                if (!string.IsNullOrWhiteSpace(text)) AddTextClip(text.Length > 200000 ? text.Substring(0, 200000) : text);
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    GuardClipboard(text);
+                    if (keep) AddTextClip(text.Length > 200000 ? text.Substring(0, 200000) : text);
+                }
             }
-            else if (Clipboard.ContainsImage())
+            else if (keep && Clipboard.ContainsImage())
             {
                 byte[] png = null;
                 var raw = Clipboard.ContainsData("PNG") ? Clipboard.GetData("PNG") as MemoryStream : null;

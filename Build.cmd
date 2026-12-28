@@ -46,5 +46,5 @@ exit /b 1
  /r:"%FW%\System.Runtime.dll" /r:"%FW%\System.Runtime.WindowsRuntime.dll" /r:"%FW%\System.Runtime.InteropServices.WindowsRuntime.dll" ^
  /r:"%WINMD%" ^
  /resource:Vitreous.ico,Vitreous.ico ^
- src\Vitreous.cs src\Island.cs src\Setup.cs src\Style.cs src\Tools.cs src\Agents.cs src\Code.cs src\Surface.cs src\AgentIcons.cs
+ src\Vitreous.cs src\Island.cs src\Setup.cs src\Style.cs src\Tools.cs src\Agents.cs src\Code.cs src\Surface.cs src\Player.cs src\Guard.cs src\AgentIcons.cs
 exit /b %errorlevel%

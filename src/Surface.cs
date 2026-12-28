@@ -6,6 +6,7 @@
 // while "live glass" is on, the island is also missing from your screenshots and screen recordings.
 
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
@@ -13,6 +14,8 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using System.Windows.Controls;
+using System.Windows.Interop;
 
 partial class Island
 {
@@ -36,6 +39,75 @@ partial class Island
 #else
         return true;
 #endif
+    }
+
+    // Which apps are using the camera and the microphone: a small chip in the top left corner of the screen, outside
+    // the island, so that it never covers the island's tabs. The camera is green and the microphone orange, each on
+    // its own line. It cannot be clicked and does not take focus.
+    Window privacyChip;
+    double islandHalf = 20;
+
+    // Just outside the island's top right corner, wherever the island is and however wide it is now.
+    void PlaceChip()
+    {
+        if (privacyChip == null) return;
+        double centre = Left + Width / 2;
+        double chipWidth = privacyChip.ActualWidth > 0 ? privacyChip.ActualWidth : 160;
+        privacyChip.Left = Math.Max(4, Math.Min(SystemParameters.PrimaryScreenWidth - chipWidth - 4, centre + islandHalf + 6));    // right against the island; the dot beside it is only there when the island is closed
+        privacyChip.Top = Top + Gap;
+    }
+    TextBlock cameraNames, microphoneNames;
+    StackPanel cameraRow, microphoneRow;
+
+    StackPanel ChipRow(string glyph, Brush colour, out TextBlock names)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 1, 0, 1) };
+        var icon = UI.Text(glyph, 13, colour, FontWeights.Normal);
+        icon.FontFamily = new FontFamily("Segoe MDL2 Assets");
+        icon.Margin = new Thickness(0, 1, 8, 0);
+        names = UI.Text("", 12, colour, FontWeights.SemiBold);
+        names.MaxWidth = 300;
+        names.TextTrimming = TextTrimming.CharacterEllipsis;
+        row.Children.Add(icon);
+        row.Children.Add(names);
+        return row;
+    }
+
+    void ShowPrivacyChip(List<string> camera, List<string> microphone)
+    {
+        // only while the island is open; closed, it is just the dot beside it
+        if ((camera.Count == 0 && microphone.Count == 0) || hidden || mode != Mode.Expanded)
+        {
+            if (privacyChip != null && privacyChip.IsVisible) privacyChip.Hide();
+            return;
+        }
+        if (privacyChip == null)
+        {
+            var rows = new StackPanel();
+            cameraRow = ChipRow("\uE722", UI.Green, out cameraNames);
+            microphoneRow = ChipRow("\uE720", UI.Orange, out microphoneNames);
+            rows.Children.Add(cameraRow);
+            rows.Children.Add(microphoneRow);
+            var box = new Border { Background = UI.B("#E6101014"), BorderBrush = UI.B("#33FFFFFF"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Padding = new Thickness(12, 5, 14, 5), Child = rows };
+            privacyChip = new Window
+            {
+                WindowStyle = WindowStyle.None, AllowsTransparency = true, Background = Brushes.Transparent, ShowInTaskbar = false, Topmost = true, ResizeMode = ResizeMode.NoResize,
+                SizeToContent = SizeToContent.WidthAndHeight, ShowActivated = false, Focusable = false, Content = box, Title = "Vitreous camera and microphone indicator"
+            };
+            privacyChip.SizeChanged += delegate { PlaceChip(); };    // the width depends on the names
+            privacyChip.SourceInitialized += delegate
+            {
+                IntPtr h = new WindowInteropHelper(privacyChip).Handle;
+                Native.SetWindowLong(h, -20, Native.GetWindowLong(h, -20) | 0x08000000 | 0x80 | 0x20);    // no focus, no taskbar button, mouse goes through
+            };
+        }
+        cameraRow.Visibility = camera.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        microphoneRow.Visibility = microphone.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        cameraNames.Text = string.Join(", ", camera.ToArray());
+        microphoneNames.Text = string.Join(", ", microphone.ToArray());
+        PlaceChip();
+        if (!privacyChip.IsVisible) privacyChip.Show();
+        PlaceChip();
     }
 
     bool SolidNow() { return (mode == Mode.Collapsed ? Custom.NotchSolid : Custom.MenuSolid) >= 0; }
@@ -71,6 +143,7 @@ partial class Island
         FadeTo(baseLayer, liquid ? 0 : 1, ms);
         ApplyBase(true);
         UpdateLiveGlass();
+        ShowPrivacyChip(camApps, micApps);    // the island opened or closed
     }
 
     // The settings changed while the island is on screen.

@@ -47,9 +47,10 @@ static class AgentIcons
         ImageSource picture = Picture(kind);
         if (picture != null)
         {
-            var image = new Image { Source = picture, Width = size, Height = size, Stretch = Stretch.Uniform };
-            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
-            return image;
+            // a soft plate behind the picture, so that a dark icon does not look like a hole
+            var image = new Image { Source = picture, Stretch = Stretch.Uniform, Margin = new Thickness(size * 0.1) };
+            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.Fant);
+            return new Border { Width = size, Height = size, CornerRadius = new CornerRadius(size * 0.3), Background = UI.ChipFill, BorderBrush = UI.ChipEdge, BorderThickness = new Thickness(1), Child = image };
         }
         var fill = kind == AgentKind.Claude
             ? new LinearGradientBrush(Color.FromRgb(0xFF, 0x9F, 0x5A), Color.FromRgb(0xE0, 0x4F, 0x5F), 45)
@@ -170,7 +171,7 @@ static class AgentIcons
             IShellItemImageFactory factory;
             SHCreateItemFromParsingName("shell:AppsFolder\\" + (string)Call(item, "Path", BindingFlags.GetProperty), IntPtr.Zero, ref iid, out factory);
             IntPtr bitmap;
-            if (factory.GetImage(new ShellSize { Width = 64, Height = 64 }, 0x4, out bitmap) != 0 || bitmap == IntPtr.Zero) continue;    // SIIGBF_ICONONLY
+            if (factory.GetImage(new ShellSize { Width = 128, Height = 128 }, 0x4, out bitmap) != 0 || bitmap == IntPtr.Zero) continue;    // SIIGBF_ICONONLY
             try
             {
                 var picture = System.Windows.Interop.Imaging.CreateBitmapSourceFromHBitmap(bitmap, IntPtr.Zero, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());

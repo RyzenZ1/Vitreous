@@ -1223,6 +1223,7 @@ partial class Island
             idleChips.Children.Add(chip);
         }
         settingsStack.Children.Add(idleChips);
+        SToggle("Show RAM and CPU while charging (not the battery)", () => Custom.ChargeStats, v => Custom.ChargeStats = v);
         SToggle("Eyes that follow the mouse", () => Custom.Eyes, v => Custom.Eyes = v);
         SSlider("How far they look", 0, 100, () => Custom.EyeFollow, v => Custom.EyeFollow = v, v => v + "");
         SToggle("Eyes blink", () => Custom.EyeBlink, v => Custom.EyeBlink = v);
@@ -1247,6 +1248,13 @@ partial class Island
         SSlider("Corner roundness", 14, 48, () => Custom.Corner, v => Custom.Corner = v, v => v + " px");
         SToggle("Adapt to my wallpaper", () => Custom.Adaptive, v => Custom.Adaptive = v);
         SToggle("Frosted glass", () => Vitreous.App.Options.FrostedGlass, v => Vitreous.App.SetFrostedGlass(v));
+        SToggle("Lit edge on the Code tab buttons", () => Custom.TileEdge, v => Custom.TileEdge = v);
+
+        SSection("Security alerts");
+        SToggle("Clipboard guard (keys, tokens, passwords)", () => Custom.GuardClip, v => Custom.GuardClip = v);
+        SToggle("Clear a guarded copy after 30 seconds", () => Custom.GuardClear, v => Custom.GuardClear = v);
+        SToggle("Network alerts (VPN, Wi-Fi, offline)", () => Custom.NetAlerts, v => Custom.NetAlerts = v);
+        SToggle("USB drive alerts", () => Custom.UsbAlerts, v => Custom.UsbAlerts = v);
         SToggle("Live glass (hides island from screenshots)", () => Custom.LiveGlass, v => Custom.LiveGlass = v);
 
         SSection("Opening");
@@ -1377,7 +1385,7 @@ partial class Island
     double PillWidth()
     {
         if (!clockMode) return PillW;
-        if (Custom.IdleLook == 3) return 92;    // only the eyes
+        if (IdleLookNow == 3) return 92;    // only the eyes
         return 2 * SideTextWidth() + 36 + 28 + 8;
     }
 
@@ -1391,7 +1399,7 @@ partial class Island
             statLeft.Text = "RAM " + (ram >= 0 ? ram + "%" : "--");
             statRight.Text = "CPU " + (cpu >= 0 ? cpu + "%" : "--");
         }
-        else if (Custom.IdleLook == 1)
+        else if (IdleLookNow == 1)
         {
             statLeft.Text = ClockText();
             statRight.Text = DateTime.Now.ToString("ddd d");
